@@ -26,6 +26,13 @@ from app.vectors import VectorBuilder
 UNIT_FACTORS = {"m": 1.0, "ft": 0.3048, "us-ft": 1200 / 3937}
 
 
+def _shares_directory(source, output):
+    if source is None or not output.exists():
+        return False
+    path = Path(source)
+    return path.parent.samefile(output) or (path.is_symlink() and path.resolve().parent.samefile(output))
+
+
 def validate_raster(src, label: str) -> None:
     if src.driver != "GTiff" or src.count != 1:
         raise ProcessingError(f"فایل {label} باید یک GeoTIFF تک‌باند ارتفاعی باشد.")
@@ -37,7 +44,11 @@ def validate_raster(src, label: str) -> None:
         raise ProcessingError(f"مشخصات مکانی یا ضریب ارتفاع فایل {label} معتبر نیست.")
     if not (src.crs.is_projected or src.crs.is_geographic) or src.scales[0] == 0:
         raise ProcessingError(f"CRS یا مقیاس ارتفاعی {label} معتبر نیست.")
-    if abs(src.transform.determinant) == 0:
+    # Even windowed reads require decompressing a whole TIFF tile or strip.
+    bytes_per_block = math.prod(src.block_shapes[0]) * np.dtype(src.dtypes[0]).itemsize
+    if bytes_per_block > min(512, max(32, resource_budget()["memory_mb"] // 8)) * 1024**2:
+        raise ProcessingError(f"بلوک فشرده‌گشایی‌شدهٔ {label} برای حافظه بزرگ است. یک کپی کاشی‌بندی‌شده بسازید.")
+    if not math.isfinite(src.transform.determinant) or abs(src.transform.determinant) == 0:
         raise ProcessingError(f"اندازهٔ پیکسل فایل {label} معتبر نیست.")
 
 
@@ -113,7 +124,9 @@ def _preview(
         scale = min(1, max_size / max(width, height))
         shape = (max(1, round(height * scale)), max(1, round(width * scale)))
         sample = src.read(1, window=window, out_shape=shape, masked=True, resampling=Resampling.nearest)
-        values = np.asarray(sample.filled(0), dtype="float32")
+        values = np.asarray(sample.filled(0), dtype="float64")
+        if kind == "surface":
+            values = values * src.scales[0] + src.offsets[0]
         valid = ~np.ma.getmaskarray(sample) & np.isfinite(values)
         if validity:
             with rasterio.open(validity) as mask_src:
@@ -129,7 +142,10 @@ def _preview(
             colors[..., 3] = np.where(valid & (values == 1), 240, 0)
         else:
             actual = values[valid]
+            values[~valid] = 0
             low, high = np.percentile(actual, (2, 98)) if actual.size else (0, 1)
+            if actual.size and high <= low:
+                low, high = actual.min(), actual.max()
             norm = np.clip((values - low) / max(float(high - low), 1e-6), 0, 1)
             stops = np.array(
                 [[24, 47, 57], [35, 86, 97], [44, 140, 137], [119, 183, 141], [220, 220, 156]], dtype=float
@@ -172,6 +188,10 @@ def process_rasters(
         raise ProcessingError("واحد ارتفاع نامعتبر است.")
     if resampling not in ("auto", "bilinear", "average", "nearest"):
         raise ProcessingError("روش بازنمونه‌برداری نامعتبر است.")
+    # In library mode an input may itself be named height.tif or mask.tif.
+    for source in (dem_path if not ground_metadata else None, dsm_path, reference_path):
+        if _shares_directory(source, output):
+            raise ProcessingError("پوشهٔ خروجی جدا از محل فایل‌های ورودی انتخاب کنید.")
     started = time.monotonic()
     budget = resource_budget()
     output.mkdir(parents=True, exist_ok=True)
@@ -192,6 +212,12 @@ def process_rasters(
             validate_raster(dsm, "DSM")
             check_z_unit(dsm, dsm_unit, "DSM")
             check_z_unit(dem, dem_unit, "DEM")
+            if not ground_metadata:
+                from app.anchor import vertical_datum
+
+                datums = [vertical_datum(dataset) for dataset in (dem, dsm)]
+                if all(datums) and datums[0].casefold() != datums[1].casefold():
+                    raise ProcessingError("مبنای ارتفاعی ثبت‌شده در DEM و DSM متفاوت است.")
             anchor = ground_metadata.get("anchor") if ground_metadata else None
             source_name = (
                 "DSM_DEM"
@@ -221,7 +247,7 @@ def process_rasters(
             )
             method, aligned = choose_resampling(dem, dsm, resampling)
             # Six native-grid outputs. ZIP is streamed on demand.
-            required = width * height * 15 + 32 * 1024**2
+            required = width * height * 23 + 32 * 1024**2
             if shutil.disk_usage(output).free < required:
                 raise ProcessingError(
                     f"برای خروجی این محدوده حدود {required / 1024**3:.1f} گیگابایت فضای آزاد لازم است؛ "
@@ -301,7 +327,7 @@ def process_rasters(
                         output / f"{name}.tif",
                         "w",
                         **profile,
-                        dtype="uint8" if is_mask else "float32",
+                        dtype="uint8" if is_mask else "float32" if name == "uncertainty" else "float64",
                         nodata=255 if is_mask else float("nan"),
                         predictor=1 if is_mask else 3,
                     )
@@ -391,7 +417,10 @@ def process_rasters(
                         * (np.abs(surface_values) + np.abs(terrain_values) + abs(threshold) + 1)
                     )
                     delta = heights - threshold
-                    selected = valid & (delta >= -epsilon if inclusive else delta > epsilon)
+                    # Serialize the same boundary that was used for selection. Otherwise
+                    # a strict mask cannot be reproduced from the exported heights.
+                    heights[valid & (np.abs(delta) <= epsilon)] = threshold
+                    selected = valid & (heights >= threshold if inclusive else heights > threshold)
                     margin = np.full(shape, review_margin, dtype="float32")
                     codes = np.full(shape, 7, dtype="uint8")
                     if support:
@@ -414,7 +443,16 @@ def process_rasters(
                     writers["decision"].write(decision, 1, window=window)
                     writers["uncertainty"].write(np.where(decision < 3, margin, np.nan), 1, window=window)
                     writers["provenance"].write(np.where(valid, codes, 255).astype("uint8"), 1, window=window)
-                    vectors.add(window, selected, heights, weak, decision)
+                    vectors.add(
+                        window,
+                        selected,
+                        heights,
+                        weak,
+                        decision,
+                        checkpoint=lambda completed=completed: progress(
+                            5 + round(78 * completed / total), "تبدیل عوارض به بردار"
+                        ),
+                    )
                     valid_count += int(valid.sum())
                     selected_count += int(selected.sum())
                     negative_count += int((valid & (heights < 0)).sum())
@@ -424,12 +462,8 @@ def process_rasters(
                         selected_min = min(selected_min, float(values.min()))
                         selected_max = max(selected_max, float(values.max()))
                     histogram += np.histogram(heights[valid & (heights >= 0)], bins=histogram_edges)[0]
-                    writers["height"].write(
-                        np.where(valid, heights, np.nan).astype("float32"), 1, window=window
-                    )
-                    writers["extracted"].write(
-                        np.where(selected, heights, np.nan).astype("float32"), 1, window=window
-                    )
+                    writers["height"].write(np.where(valid, heights, np.nan), 1, window=window)
+                    writers["extracted"].write(np.where(selected, heights, np.nan), 1, window=window)
                     writers["mask"].write(np.where(valid, selected, 255).astype("uint8"), 1, window=window)
                     completed += 1
                     progress(5 + round(78 * completed / total), "هم‌مکان‌سازی و استخراج ارتفاع")
@@ -458,6 +492,10 @@ def process_rasters(
                     warnings.append("واحد ارتفاع DEM در فایل مشخص نیست. واحد انتخابی کاربر اعمال شد.")
             if ground_metadata:
                 warnings.append(ground_metadata["limitation"])
+                if ground_metadata.get("nonfinite_average_fallback_cells"):
+                    warnings.append(
+                        "در سلول‌های دارای میانگین نامعتبر از چارک پایین موجود استفاده شد. این ناحیه‌ها را بازبینی کنید."
+                    )
                 warnings.append("کدهای پشتیبانی زمین، تشخیص داخلی مدل هستند؛ کد خوب هم تضمین صحت زمین نیست.")
                 if not dsm.crs.is_projected:
                     warnings.append(
@@ -489,7 +527,7 @@ def process_rasters(
                 warnings.append("محاسبهٔ مساحت فقط برای شبکهٔ خروجی با سیستم مختصات تصویرشده انجام می‌شود.")
             vector_report = vectors.finish(progress)
             report = {
-                "version": "0.6.0",
+                "version": "0.6.1",
                 "vector": vector_report,
                 "decision": {
                     "review_margin_m": review_margin,
@@ -552,6 +590,7 @@ def process_rasters(
             }
         progress(94, "ساخت پیش‌نمایش و خروجی‌ها")
         for name, kind in (("height", "height"), ("mask", "mask"), ("decision", "decision")):
+            progress(94, "ساخت پیش‌نمایش و خروجی‌ها")
             _preview(output / f"{name}.tif", output / f"{name}.png", kind, budget["preview_max_size"])
         _preview(
             dsm_path,
@@ -562,6 +601,7 @@ def process_rasters(
             validity=output / "height.tif",
         )
         if ground_metadata:
+            progress(96, "ساخت نمای زمین محلی")
             _preview(
                 output / "ground.tif",
                 output / "ground.png",
@@ -588,7 +628,12 @@ def process_rasters(
 
             progress(97, "ارزیابی عوارض و خطای ارتفاع با دادهٔ مرجع")
             report["validation"] = validate_reference(
-                reference_path, output, threshold, inclusive, reference_complete
+                reference_path,
+                output,
+                threshold,
+                inclusive,
+                reference_complete,
+                progress=lambda p, msg: progress(97 + round(0.02 * p), msg),
             )
         report["elapsed_seconds"] = round(time.monotonic() - started, 2)
         (output / "report.json").write_text(
@@ -630,7 +675,7 @@ def process_dsm(
     if not math.isfinite(threshold) or threshold < 0:
         raise ProcessingError("آستانه باید عددی متناهی و نامنفی بر حسب متر باشد.")
     for source in (dsm_path, dem_path, reference_path):
-        if source is not None and Path(source).resolve().parent == output.resolve():
+        if _shares_directory(source, output):
             raise ProcessingError("پوشهٔ خروجی جدا از محل فایل‌های ورودی انتخاب کنید.")
     started = time.monotonic()
     if dem_path and not datum_confirmed:

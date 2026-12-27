@@ -92,3 +92,42 @@ def test_shapefile_rollover_preserves_all_ids(raster, tmp_path, monkeypatch):
     assert len(report["vector"]["layers"]) > 1
     features = read_features(out)
     assert [row["OBJ_ID"] for _, row in features] == [1, 2, 3, 4]
+
+
+def test_vector_tempfile_cleanup_and_precision(tmp_path):
+    import sqlite3
+
+    db = tmp_path / ".vector-work.sqlite"
+    conn = sqlite3.connect(db)
+    conn.execute("CREATE TABLE unrelated(name TEXT)")
+    conn.close()
+    previous = db.read_bytes()
+    z = np.full((1, 1), 30.0000001)
+    transform = from_origin(500000, 4100000, 0.01, 0.01)
+    with vectors.VectorBuilder(tmp_path, transform, rasterio.CRS.from_epsg(32639), 30, False) as builder:
+        builder.add(rasterio.windows.Window(0, 0, 1, 1), z > 30, z)
+        builder.finish(lambda *_: None)
+    assert db.read_bytes() == previous
+    assert not list(tmp_path.glob(".vector-*/index.sqlite"))
+    [(_, row)] = read_features(tmp_path)
+    assert row["H_MIN_M"] == row["H_MAX_M"] == 30.0000001
+    assert row["AREA_M2"] == 0.0001
+
+
+def test_vector_checkpoint_can_cancel_dense_tile(tmp_path):
+    calls = []
+
+    def stop():
+        calls.append(1)
+        if len(calls) == 2:
+            raise InterruptedError
+
+    selection = np.indices((48, 48)).sum(axis=0) % 2 == 0
+    with (
+        pytest.raises(InterruptedError),
+        vectors.VectorBuilder(
+            tmp_path, from_origin(0, 48, 1, 1), rasterio.CRS.from_epsg(32639), 30, False
+        ) as builder,
+    ):
+        builder.add(rasterio.windows.Window(0, 0, 48, 48), selection, selection * 45, checkpoint=stop)
+    assert not list(tmp_path.iterdir())

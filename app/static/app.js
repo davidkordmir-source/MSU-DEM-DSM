@@ -11,6 +11,9 @@ let desktopSession = null;
 let outputFolder = null;
 let activeInput = null;
 let lastResult = null;
+let outputLoaded = false;
+const invalid = new Map();
+let pendingJob = null;
 const inputPreviews = { dsm: null, dem: null };
 const viewer = new RasterViewer($('map-canvas'), $('renderer-status'));
 
@@ -25,18 +28,73 @@ function markStale() {
   if (completed) $('stale-notice').hidden = false;
 }
 
+// A rejected replacement is not consent to reuse the previous boundary,
+// drop the DEM or skip independent validation. Require removal or correction.
+function rejectInput(kind, message) {
+  if (busy) return;
+  if (kind === 'aoi') setAoi([]);
+  else if (kind === 'reference') setReference(null);
+  else setFile(kind, null);
+  invalid.set(kind, message);
+  $(kind + '-zone').classList.add('invalid');
+  $(kind + '-name').textContent = 'انتخاب نامعتبر';
+  $(kind + '-size').textContent = 'فایل درست را انتخاب یا این مورد را حذف کنید.';
+  $(kind + '-remove').hidden = false;
+  if ($(kind + '-badge')) $(kind + '-badge').textContent = 'نامعتبر';
+  showError(message);
+}
+
+function acceptInput(kind) {
+  invalid.delete(kind);
+  $(kind + '-zone').classList.remove('invalid');
+  if (invalid.size) showError(invalid.values().next().value);
+  else $('error-message').hidden = true;
+  markStale();
+}
+
+function hideMap(message) {
+  viewer.canvas.hidden = true;
+  viewer.setComparison(false);
+  $('viewer-status').textContent = message;
+  $('map-resolution').textContent = 'پیش‌نمایش نقشهٔ ارتفاعی';
+  $('grid-info').textContent = 'شبکهٔ مرجع DSM';
+  $('empty-state').hidden = false;
+  $('compare').disabled = true;
+  $('compare').setAttribute('aria-pressed', 'false');
+  $('input-preview-status').textContent = '';
+  $('height-legend').hidden = false;
+  for (const id of ['map-controls','mask-toggle','comparison-labels','mask-legend','decision-legend','aoi-legend']) {
+    $(id).hidden = true;
+  }
+  document.querySelectorAll('[data-input-layer], [data-layer]').forEach(button => button.classList.remove('active'));
+}
+
+function startStaging(kind, file) {
+  const promise = file.localToken ? Promise.resolve(file.localToken) : stageInput(file);
+  file.ready = promise;
+  promise.then(token => requestInputPreview(kind, file, token), () => {
+    // Do not permanently cache a rejected promise. Retry the selected file
+    // on a subsequent Analyze, without starting a second job automatically.
+    file.ready = null;
+    throw new Error('ارتباط با برنامه قطع شد. برای ارسال مجدد فایل، تحلیل را دوباره اجرا کنید.');
+  }).catch(error => {
+    if (files[kind] !== file) return;
+    $(kind + '-size').textContent = error.message;
+    if (activeInput === kind) {
+      $('viewer-status').textContent = 'پیش‌نمایش در دسترس نیست';
+      $('input-preview-status').textContent = error.message;
+    }
+  });
+  return promise;
+}
+
 function setFile(kind, file) {
   if (busy) return;
   if (file && !/\.tiff?$/i.test(file.name)) {
-    setFile(kind, null);
-    showError('فایل باید GeoTIFF با پسوند tif یا tiff باشد.');
-    return;
+    return rejectInput(kind, 'فایل باید GeoTIFF با پسوند tif یا tiff باشد.');
   }
-  if (file && !file.size) {
-    setFile(kind, null);
-    showError('فایل انتخاب‌شده خالی است.');
-    return;
-  }
+  if (file && !file.size) return rejectInput(kind, 'فایل انتخاب‌شده خالی است.');
+  files[kind]?.controller?.abort();
   files[kind] = file;
   resetDatum();
   if (kind === 'dsm') $('reference-complete').checked = false;
@@ -49,41 +107,32 @@ function setFile(kind, file) {
   document.querySelector('[data-input-layer="' + kind + '"]').disabled = true;
   if (file) {
     activeInput = kind;
-    $('input-preview-status').textContent = 'آماده‌سازی پیش‌نمایش ' + kind.toUpperCase() + '…';
-    file.ready = file.localToken ? Promise.resolve(file.localToken) : stageInput(file);
-    file.ready.then(token => requestInputPreview(kind, file, token)).catch(error => {
-      if (files[kind] === file && activeInput === kind) $('input-preview-status').textContent = error.message;
-    });
-  } else if (viewer.layer === 'input_' + kind || activeInput === kind) {
+    hideMap('آماده‌سازی پیش‌نمایش ' + kind.toUpperCase() + '…');
+    startStaging(kind, file);
+  } else if (activeInput === kind) {
     const other = kind === 'dem' ? 'dsm' : 'dem';
-    if (lastResult) activateResult('height');
+    if (outputLoaded) activateResult('height');
     else if (inputPreviews[other]) activateInput(other);
     else {
       activeInput = files[other] ? other : null;
-      $('viewer-status').textContent = 'آمادهٔ دریافت DSM';
-      $('map-resolution').textContent = 'پیش‌نمایش نقشهٔ ارتفاعی';
-      $('grid-info').textContent = 'شبکهٔ مرجع DSM';
-      document.querySelectorAll('[data-input-layer]').forEach(button => button.classList.remove('active'));
-      viewer.canvas.hidden = true;
-      $('empty-state').hidden = false;
-      $('map-controls').hidden = true;
-      $('input-preview-status').textContent = '';
+      hideMap('آمادهٔ دریافت DSM');
     }
   }
-  $(`${kind}-name`).textContent = file?.name || (kind === 'dem' ? 'انتخاب مدل زمین' : 'فایل سطح را انتخاب کنید');
-  $(`${kind}-name`).dir = file ? 'auto' : 'rtl';
-  $(`${kind}-size`).textContent = file ? `${number(file.size / 1024 ** 2, 2)} مگابایت · ${file.localToken ? 'خواندن مستقیم از دیسک' : 'آمادهٔ پردازش'}` : 'یا فایل را اینجا رها کنید';
-  $(`${kind}-zone`).classList.toggle('has-file', !!file);
-  $(`${kind}-remove`).hidden = !file;
-  if (!file) $(`${kind}-file`).value = '';
-  $('error-message').hidden = true;
-  markStale();
+  $(kind + '-name').textContent = file?.name || (kind === 'dem' ? 'انتخاب مدل زمین' : 'فایل سطح را انتخاب کنید');
+  $(kind + '-name').dir = file ? 'auto' : 'rtl';
+  $(kind + '-size').textContent = file ? number(file.size / 1024 ** 2, 2) + ' مگابایت · ' +
+    (file.localToken ? 'خواندن مستقیم از دیسک' : 'آماده‌سازی') : 'یا فایل را اینجا رها کنید';
+  $(kind + '-zone').classList.toggle('has-file', !!file);
+  $(kind + '-remove').hidden = !file;
+  if (!file) $(kind + '-file').value = '';
+  acceptInput(kind);
 }
 
 async function stageInput(file) {
   const form = new FormData();
   form.append('file', file);
-  const info = await responseJSON(await fetch('/api/inputs', { method: 'POST', body: form }));
+  file.controller = new AbortController();
+  const info = await responseJSON(await fetch('/api/inputs', { method: 'POST', body: form, signal: file.controller.signal }));
   file.inputToken = info.token;
   return info.token;
 }
@@ -96,11 +145,13 @@ async function requestInputPreview(kind, file, token) {
   const entry = await responseJSON(await fetch('/api/previews', { method: 'POST', body: form, headers }));
   while (files[kind] === file) {
     const status = await responseJSON(await fetch('/api/previews/' + entry.id));
+    if (files[kind] !== file) return;
     if (status.status === 'error') throw new Error(status.message);
     if (status.status === 'complete') {
       await viewer.loadInput(kind, '/api/previews/' + entry.id + '/image.png', status.result.aspect, () => files[kind] === file);
       if (files[kind] !== file) return;
       inputPreviews[kind] = status.result;
+      if (!file.localToken) $(kind + '-size').textContent = number(file.size / 1024 ** 2, 2) + ' مگابایت · آمادهٔ پردازش';
       document.querySelector('[data-input-layer="' + kind + '"]').disabled = false;
       if (activeInput === kind && !busy) activateInput(kind);
       return;
@@ -114,6 +165,7 @@ function activateInput(kind) {
   const info = inputPreviews[kind];
   if (!info) return;
   activeInput = kind;
+  viewer.canvas.hidden = false;
   viewer.setLayer('input_' + kind);
   viewer.reset();
   $('empty-state').hidden = true;
@@ -130,6 +182,10 @@ function activateInput(kind) {
 }
 
 function activateResult(layer) {
+  if (!outputLoaded) return;
+  viewer.canvas.hidden = false;
+  $('empty-state').hidden = true;
+  $('map-controls').hidden = false;
   activeInput = null;
   if (viewer.layer.startsWith('input_')) viewer.reset();
   viewer.setLayer(layer);
@@ -193,7 +249,7 @@ for (const kind of ['dsm', 'dem']) {
   zone.addEventListener('drop', event => {
     event.preventDefault();
     zone.classList.remove('dragover');
-    if (event.dataTransfer.files.length !== 1) return showError('فقط یک فایل ارتفاعی را در این کادر رها کنید.');
+    if (event.dataTransfer.files.length !== 1) return rejectInput(kind, 'فقط یک فایل ارتفاعی را در این کادر رها کنید.');
     setFile(kind, event.dataTransfer.files[0]);
   });
 }
@@ -201,13 +257,10 @@ for (const kind of ['dsm', 'dem']) {
 function setReference(file) {
   if (busy) return;
   if (file?.size > 32 * 1024 ** 2) {
-    setReference(null);
-    return showError('حجم فایل مرجع باید حداکثر ۳۲ مگابایت باشد.');
+    return rejectInput('reference', 'حجم فایل مرجع باید حداکثر ۳۲ مگابایت باشد.');
   }
   if (file && (!/\.csv$/i.test(file.name) || !file.size)) {
-    setReference(null);
-    showError('دادهٔ مرجع باید یک فایل CSV غیرخالی باشد.');
-    return;
+    return rejectInput('reference', 'دادهٔ مرجع باید یک فایل CSV غیرخالی باشد.');
   }
   reference = file;
   $('reference-name').textContent = file?.name || 'انتخاب دادهٔ مرجع';
@@ -219,8 +272,7 @@ function setReference(file) {
   $('reference-complete').checked = false;
   $('reference-zone').classList.toggle('has-file', !!file);
   if (!file) $('reference-file').value = '';
-  $('error-message').hidden = true;
-  markStale();
+  acceptInput('reference');
 }
 
 $('reference-file').addEventListener('change', event => {
@@ -235,7 +287,7 @@ $('reference-zone').addEventListener('dragleave', () => $('reference-zone').clas
 $('reference-zone').addEventListener('drop', event => {
   event.preventDefault();
   $('reference-zone').classList.remove('dragover');
-  if (event.dataTransfer.files.length !== 1) return showError('یک فایل مرجع انتخاب کنید.');
+  if (event.dataTransfer.files.length !== 1) return rejectInput('reference', 'یک فایل مرجع انتخاب کنید.');
   setReference(event.dataTransfer.files[0]);
 });
 
@@ -244,13 +296,13 @@ function setAoi(inputFiles) {
   const selected = Array.from(inputFiles || []);
   const extensions = selected.map(file => file.name.split('.').pop().toLowerCase());
   if (extensions.some(ext => !['zip', 'shp', 'shx', 'dbf', 'prj', 'cpg'].includes(ext)) || selected.length > 8) {
-    showError('یک ZIP یا فایل‌های SHP، SHX، DBF و PRJ یک لایه را انتخاب کنید.'); return;
+    return rejectInput('aoi', 'یک ZIP یا فایل‌های SHP، SHX، DBF و PRJ یک لایه را انتخاب کنید.');
   }
   if (selected.some(file => !file.size) || selected.reduce((sum, file) => sum + file.size, 0) > 50 * 1024 ** 2) {
-    showError('فایل‌های محدوده باید غیرخالی و در مجموع کمتر از ۵۰ مگابایت باشند.'); return;
+    return rejectInput('aoi', 'فایل‌های محدوده باید غیرخالی و در مجموع کمتر از ۵۰ مگابایت باشند.');
   }
   if (extensions.includes('zip') && selected.length !== 1) {
-    showError('ZIP محدوده را به‌تنهایی انتخاب کنید.'); return;
+    return rejectInput('aoi', 'ZIP محدوده را به‌تنهایی انتخاب کنید.');
   }
   aoiFiles = selected;
   $('reference-complete').checked = false;
@@ -260,8 +312,7 @@ function setAoi(inputFiles) {
   $('aoi-remove').hidden = !selected.length;
   $('aoi-zone').classList.toggle('has-file', !!selected.length);
   if (!selected.length) $('aoi-files').value = '';
-  $('error-message').hidden = true;
-  markStale();
+  acceptInput('aoi');
 }
 $('aoi-files').addEventListener('change', event => setAoi(event.target.files));
 $('aoi-remove').addEventListener('click', () => setAoi([]));
@@ -309,6 +360,12 @@ function setBusy(value) {
   $('empty-demo').disabled = value;
   $('processing-overlay').hidden = !value;
   $('analysis-form').setAttribute('aria-busy', String(value));
+  $('retry-preview').disabled = value;
+  if (!value) {
+    pendingJob = null;
+    $('cancel-job').hidden = true;
+    $('cancel-status').textContent = '';
+  }
 }
 
 function updateProgress(pct, message) {
@@ -341,21 +398,74 @@ function upload(form) {
   });
 }
 
+function remembered(key) {
+  try {
+    const id = sessionStorage.getItem(key);
+    if (id && /^[a-f0-9]{32}$/.test(id)) return id;
+  } catch { /* Storage can be disabled, so do not depend on it to run jobs. */ }
+  return null;
+}
+
+function remember(key, id) {
+  try {
+    if (id) sessionStorage.setItem(key, id);
+    else sessionStorage.removeItem(key);
+  } catch { /* The current result remains usable without refresh recovery. */ }
+}
+
+$('cancel-job').addEventListener('click', async () => {
+  const id = pendingJob;
+  if (!id || $('cancel-job').disabled) return;
+  $('cancel-job').disabled = true;
+  $('cancel-status').textContent = 'درخواست لغو در حال ارسال است…';
+  try {
+    const result = await responseJSON(await fetch('/api/jobs/' + id + '/cancel', {method: 'POST'}));
+    if (pendingJob === id) $('cancel-status').textContent = result.message || 'منتظر توقف پردازش…';
+  } catch (error) {
+    if (pendingJob !== id) return;
+    $('cancel-status').textContent = error.message;
+    $('cancel-job').disabled = false;
+  }
+});
+
 async function poll(id) {
+  pendingJob = id;
+  $('cancel-job').hidden = false;
+  $('cancel-job').disabled = false;
   let failures = 0;
   while (true) {
     let job;
     try {
-      job = await responseJSON(await fetch(`/api/jobs/${id}`, { cache: 'no-store' }));
+      const response = await fetch(`/api/jobs/${id}`, { cache: 'no-store' });
+      if (response.status === 404) {
+        // An expired job cannot be recovered by polling the same ID.
+        pendingJob = null;
+        $('cancel-job').hidden = true;
+        if (remembered('msu-finished') === id) remember('msu-finished', null);
+        remember('msu-job', remembered('msu-finished'));
+      }
+      job = await responseJSON(response);
       failures = 0;
     } catch (error) {
-      if (++failures >= 4) throw error;
+      if (!pendingJob || ++failures >= 4) throw error;
       await new Promise(resolve => setTimeout(resolve, 1500));
       continue;
     }
     updateProgress(job.progress, job.message);
-    if (job.status === 'error') throw new Error(job.message);
-    if (job.status === 'complete') return job;
+    if (job.status === 'cancelling') $('cancel-job').disabled = true;
+    if (['error', 'cancelled', 'complete'].includes(job.status)) {
+      pendingJob = null;
+      $('cancel-job').hidden = true;
+      $('cancel-status').textContent = '';
+      // A failed/cancelled job is terminal. Keep the preceding completed
+      // report rather than trying to resume the failed one after refresh.
+      if (job.status !== 'complete') {
+        remember('msu-job', remembered('msu-finished'));
+        throw new Error(job.message || 'پردازش متوقف شد.');
+      }
+      remember('msu-finished', id);
+      return job;
+    }
     await new Promise(resolve => setTimeout(resolve, 600));
   }
 }
@@ -367,6 +477,12 @@ async function run(demo = false) {
   if (!$('threshold').value.trim() || !Number.isFinite(threshold) || threshold < 0) {
     showError('یک آستانهٔ نامنفی و معتبر بر حسب متر وارد کنید.');
     $('threshold').focus();
+    return;
+  }
+  if (!demo && invalid.size) {
+    const [kind, message] = invalid.entries().next().value;
+    if ($(kind + '-options')) $(kind + '-options').open = true;
+    showError(message + ' ورودی نامعتبر را حذف یا جایگزین کنید.');
     return;
   }
   if (!demo && !files.dsm) {
@@ -392,7 +508,7 @@ async function run(demo = false) {
       const form = new FormData();
       for (const kind of ['dsm', 'dem']) {
         if (!files[kind]) continue;
-        await files[kind].ready;
+        await (files[kind].ready || startStaging(kind, files[kind]));
         if (files[kind].localToken || files[kind].inputToken) form.append(`${kind}_token`, files[kind].localToken || files[kind].inputToken);
         else form.append(kind, files[kind]);
       }
@@ -415,12 +531,14 @@ async function run(demo = false) {
       if (outputFolder) form.append('output_token', outputFolder.token);
       result = await upload(form);
     }
-    sessionStorage.setItem('msu-job', result.id);
+    remember('msu-job', result.id);
     updateProgress(0, 'در صف پردازش');
     const job = await poll(result.id);
     await showResult(job);
   } catch (error) {
-    showError(error.message || 'پردازش انجام نشد. دوباره تلاش کنید.');
+    markStale();
+    showError(error instanceof TypeError ? 'ارتباط با برنامه قطع شد. ارسال فایل را دوباره امتحان کنید.' :
+      error.message || 'پردازش انجام نشد. دوباره تلاش کنید.');
   } finally {
     setBusy(false);
   }
@@ -516,6 +634,9 @@ function showValidation(v, demo) {
 async function showResult(job) {
   const result = job.result;
   lastResult = job;
+  $('restore-notice').hidden = true;
+  $('history-warning').hidden = !job.message || job.message === 'پردازش کامل شد';
+  $('history-warning').textContent = job.message || '';
   showDecisions(result);
   showValidation(result.validation, job.demo);
   $('download-shapefile').href = '/api/jobs/' + job.id + '/files/features.zip';
@@ -600,10 +721,22 @@ async function showResult(job) {
   $('result-details').hidden = false;
   $('stale-notice').hidden = true;
   completed = true;
-  // Downloads and numerical results remain usable if image loading fails.
+  await loadResultMap(job);
+}
+
+// Associate a map only after every image for this job has loaded. Failed
+// downloads must never expose layers belonging to a preceding report.
+async function loadResultMap(job) {
+  const result = job.result;
+  activeInput = null;
+  outputLoaded = false;
+  $('retry-preview').hidden = true;
+  $('open-review').disabled = true;
+  document.querySelectorAll('[data-layer]').forEach(button => { button.disabled = true; });
   try {
     viewer.setComparison(false);
-    await viewer.load(url, !!result.ground_estimation, !!result.decision);
+    await viewer.load('/api/jobs/' + job.id + '/files', !!result.ground_estimation, !!result.decision);
+    outputLoaded = true;
     activateResult('height');
     $('empty-state').hidden = true;
     $('map-controls').hidden = false;
@@ -613,16 +746,20 @@ async function showResult(job) {
         (button.dataset.layer === 'decision' && !result.decision);
     });
   } catch (error) {
-    // Never leave an older map on screen beside a new numerical report.
-    viewer.canvas.hidden = true;
-    $('map-controls').hidden = true;
-    $('mask-toggle').hidden = true;
-    $('comparison-labels').hidden = true;
-    $('compare').disabled = true;
-    document.querySelectorAll('[data-layer]').forEach(button => { button.disabled = true; });
+    hideMap('پیش‌نمایش نتیجه در دسترس نیست');
+    $('retry-preview').hidden = false;
     showError(error.message);
   }
 }
+
+$('retry-preview').addEventListener('click', async () => {
+  if (busy || !lastResult) return;
+  setBusy(true);
+  updateProgress(0, 'دریافت نقشه از نتیجهٔ ذخیره‌شده');
+  $('error-message').hidden = true;
+  try { await loadResultMap(lastResult); }
+  finally { setBusy(false); }
+});
 
 document.querySelectorAll('[data-layer]').forEach(button => button.addEventListener('click', () => {
   activateResult(button.dataset.layer);
@@ -673,16 +810,39 @@ $('desktop-exit').addEventListener('click', async () => {
   } catch { showError('خروج انجام نشد؛ دوباره تلاش کنید.'); }
 });
 
-// Resume a long-running job after refresh without uploading the rasters again.
-const savedJob = sessionStorage.getItem('msu-job');
-if (savedJob && /^[a-f0-9]{32}$/.test(savedJob)) {
+// Restore settings from the actual report, never file handles, paths or approvals.
+async function resume(id) {
   setBusy(true);
   updateProgress(0, 'بازیابی پردازش قبلی');
-  poll(savedJob).then(async job => {
-    syncThreshold(job.result.threshold_m);
-    $('review-margin').value = job.result.decision?.review_margin_m ?? 2;
-    $('inclusive').checked = job.result.comparison === '>=';
+  try {
+    let job;
+    try {
+      job = await poll(id);
+    } catch (error) {
+      const previous = remembered('msu-finished');
+      if (!previous || previous === id || pendingJob) throw error;
+      job = await poll(previous);
+      showError(error.message);
+    }
+    const { result } = job;
+    const model = result.ground_estimation;
+    syncThreshold(result.threshold_m);
+    $('review-margin').value = result.decision?.review_margin_m ?? 2;
+    $('inclusive').checked = result.comparison === '>=';
+    $('dsm-unit').value = result.inputs.dsm.vertical_unit;
+    $('dem-unit').value = model?.anchor?.source?.vertical_unit ?? 'm';
+    $('ground-profile').value = model?.profile ?? 'urban';
+    $('max-object-width').value = model?.max_object_width_m ?? 200;
+    $('ground-grid').value = model?.requested_grid_m ?? 2;
+    resetDatum();
+    $('reference-complete').checked = false;
     await showResult(job);
-  }).catch(error => { sessionStorage.removeItem('msu-job'); showError(error.message); })
-    .finally(() => setBusy(false));
+    $('restore-notice').hidden = false;
+  } catch (error) {
+    showError(error.message);
+  } finally {
+    setBusy(false);
+  }
 }
+const savedJob = remembered('msu-job');
+if (savedJob) resume(savedJob);

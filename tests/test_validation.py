@@ -193,3 +193,94 @@ def test_dsm_entry_point_reference_cannot_change_predictions(raster, tmp_path):
             rasterio.open(tmp_path / "wrong" / f"{name}.tif") as b,
         ):
             np.testing.assert_array_equal(a.read(), b.read())
+
+
+def test_utm_dimension_roundoff_at_iou_boundary(tmp_path):
+    from app.validation import Reference, _detect
+
+    transform = from_origin(500000, 4100000, 0.1, 0.1)
+    with VectorBuilder(tmp_path, transform, rasterio.CRS.from_epsg(32639), 30, False) as builder:
+        builder.add(Window(0, 0, 2, 1), np.ones((1, 2), bool), np.full((1, 2), 45.0))
+        builder.finish(lambda *_: None)
+    for width, expected in ((0.1, 1), (0.09999, 0)):
+        target = box(500000, 4099999.9, 500000 + width, 4100000)
+        scores, _ = _detect(tmp_path, [Reference("id", "", target, 45)], True)
+        assert scores["matched_count"] == expected
+
+
+def test_submillimetre_error_never_rounds_inside_one_metre(tmp_path):
+    z = np.full((10, 10), 30.0000001, dtype="float64")
+    d = np.ones(z.shape, dtype="uint8")
+    d[0] = 3
+    _scene(tmp_path, z, d)
+    src = _write(tmp_path / "inventory.csv", [("A", box(0, 0, 10, 10), 29)])
+    scores = validate_reference(src, tmp_path, 30, False, True)
+    assert scores["within_1m_fraction"] == 0
+    assert scores["bias_m"] == pytest.approx(1.0000001, abs=1e-12)
+    assert scores["partial_coverage_count"] == scores["uncertain_count"] == 1
+    assert scores["unsupported_count"] == 0
+
+
+def test_positive_without_any_ground_support_stays_in_denominator(tmp_path):
+    z = np.full((10, 10), np.nan, "float64")
+    d = np.full(z.shape, 3, "uint8")
+    _scene(tmp_path, z, d)
+    src = _write(tmp_path / "inventory.csv", [("A", box(0, 0, 10, 10), 45)])
+    scores = validate_reference(src, tmp_path, 30, False, True)
+    assert scores["unsupported_positive_count"] == scores["missed_count"] == 1
+    assert scores["recall"] == 0 and scores["precision"] is None
+    assert scores["height_count"] == 0 and scores["mae_m"] is None
+    with (tmp_path / "validation.csv").open(encoding="utf-8-sig") as stream:
+        row = next(csv.DictReader(stream))
+        assert row["unsupported_px"] == "100" and row["nodata_px"] == "0"
+
+
+@pytest.mark.parametrize("cancel_at", [1, 24, 44, 54, 70, 98, 100, None])
+def test_progress_and_cleanup_on_cancellation(tmp_path, cancel_at):
+    class Stop(Exception):
+        pass
+
+    _scene(tmp_path, np.full((10, 10), 45.0), np.ones((10, 10), "uint8"))
+    src = _write(tmp_path / "inventory.csv", [("A", box(0, 0, 10, 10), 45)])
+    progress = []
+
+    def callback(value, message):
+        progress.append(value)
+        assert message
+        if cancel_at is not None and value >= cancel_at:
+            raise Stop
+
+    previous = tmp_path / "validation.csv"
+    previous.write_text("prior", encoding="utf-8")
+    initial = sorted(tmp_path.iterdir())
+    if cancel_at:
+        with pytest.raises(Stop):
+            validate_reference(src, tmp_path, 30, False, progress=callback)
+        assert previous.read_text() == "prior"
+    else:
+        validate_reference(src, tmp_path, 30, False, progress=callback)
+        assert progress[-1] == 100
+    assert progress[0] == 0 and progress == sorted(progress)
+    assert sorted(tmp_path.iterdir()) == initial
+
+
+def test_disjoint_multipolygon_avoids_spooling_its_bounding_box(tmp_path, monkeypatch):
+    from shapely.geometry import MultiPolygon
+
+    from app import validation
+
+    # 2048 x 2048 bounding box, only 8 actual cells.
+    z = np.zeros((2048, 2048), "float64")
+    z[:2, :2] = z[-2:, -2:] = 40
+    _scene(tmp_path, z, (z > 30).astype("uint8"))
+    geom = MultiPolygon([box(0, 2046, 2, 2048), box(2046, 0, 2048, 2)])
+    src = _write(tmp_path / "reference.csv", [("A", geom, 40)])
+    original = validation.np.memmap
+
+    def limited(*args, **kwargs):
+        assert kwargs["shape"] <= 8
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(validation.np, "memmap", limited)
+    scores = validate_reference(src, tmp_path, 30, False)
+    assert scores["height_count"] == 1 and scores["mae_m"] == 0

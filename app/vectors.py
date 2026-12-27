@@ -3,6 +3,7 @@
 import sqlite3
 from itertools import pairwise
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import shapefile
@@ -18,11 +19,11 @@ SHAPEFILE_BYTES = 1_800_000_000  # Stay below the interoperable 2 GB limit per c
 FIELDS = [
     ("OBJ_ID", "N", 18, 0),
     ("PIXELS", "N", 20, 0),
-    ("H_MIN_M", "F", 24, 6),
-    ("H_MAX_M", "F", 24, 6),
-    ("H_MEAN_M", "F", 24, 6),
-    ("AREA_M2", "F", 24, 3),
-    ("THRESH_M", "F", 24, 6),
+    ("H_MIN_M", "F", 24, 15),
+    ("H_MAX_M", "F", 24, 15),
+    ("H_MEAN_M", "F", 24, 15),
+    ("AREA_M2", "F", 24, 8),
+    ("THRESH_M", "F", 24, 15),
     ("RULE", "C", 2, 0),
     ("GND_SRC", "C", 12, 0),
     ("WEAK_PX", "N", 20, 0),
@@ -37,7 +38,9 @@ class VectorBuilder:
         self.directory, self.transform, self.crs = directory, transform, crs
         self.ground_source = ground_source
         self.threshold, self.rule = threshold, ">=" if inclusive else ">"
-        self.path = directory / ".vector-work.sqlite"
+        # Never open or unlink an unrelated file left at a predictable name.
+        self.work = TemporaryDirectory(prefix=".vector-", dir=directory)
+        self.path = Path(self.work.name) / "index.sqlite"
         self.db = sqlite3.connect(self.path)
         self.db.executescript("""
             PRAGMA journal_mode=OFF;
@@ -58,7 +61,7 @@ class VectorBuilder:
 
     def __exit__(self, *_):
         self.db.close()
-        self.path.unlink(missing_ok=True)
+        self.work.cleanup()
 
     def _root(self, identity):
         trail = []
@@ -93,9 +96,10 @@ class VectorBuilder:
                 self._join(identity, other)
             self.db.execute("INSERT INTO edges VALUES(?,?,?,?,?,?)", (axis, line, side, lo, hi, identity))
 
-    def add(self, window, selected, heights, weak=None, decision=None):
+    def add(self, window, selected, heights, weak=None, decision=None, *, checkpoint=lambda: None):
         for row in range(0, selected.shape[0], TILE_SIZE):
             for col in range(0, selected.shape[1], TILE_SIZE):
+                checkpoint()
                 mask = selected[row : row + TILE_SIZE, col : col + TILE_SIZE]
                 if not mask.any():
                     continue
@@ -131,6 +135,8 @@ class VectorBuilder:
                 x, y = int(window.col_off) + col, int(window.row_off) + row
                 ids = []
                 for label, geometry in enumerate(geometries, 1):
+                    if label % 512 == 0:
+                        checkpoint()
                     polygon = shape(geometry)
                     if not polygon.is_valid:
                         polygon = make_valid(polygon)
@@ -165,6 +171,7 @@ class VectorBuilder:
             self.db.execute("UPDATE fragments SET root=? WHERE id=?", (self._root(index), index))
             if index % 1000 == 0:
                 progress(84 + int(3 * index / max(total, 1)), "اتصال عوارض دو سوی مرز بلوک‌ها")
+        progress(87, "نمایه‌سازی قطعه‌های عوارض")
         self.db.execute("CREATE INDEX fragment_root ON fragments(root)")
         self.db.commit()
         pixel_area = (
@@ -198,6 +205,8 @@ class VectorBuilder:
                 merged = None
                 cursor = self.db.execute("SELECT geom FROM fragments WHERE root=? ORDER BY id", (root,))
                 while batch := cursor.fetchmany(128):
+                    if merged is not None or count % 100 == 0:
+                        progress(89, f"اتصال قطعه‌های عارضهٔ {count + 1}")
                     geometries = [from_wkb(record[0]) for record in batch]
                     if merged is not None:
                         geometries.append(merged)
@@ -212,7 +221,7 @@ class VectorBuilder:
                     raise ProcessingError(
                         "مرز یک عارضه از ظرفیت فرمت Shapefile بزرگ‌تر است؛ محدوده را کوچک‌تر کنید."
                     )
-                if (
+                if writer.recNum and (
                     writer.shp.tell() + record_bytes > SHAPEFILE_BYTES
                     or max(writer.dbf.tell(), 33 + 32 * len(FIELDS)) + 1 + sum(f[2] for f in FIELDS)
                     > SHAPEFILE_BYTES
@@ -260,8 +269,7 @@ class VectorBuilder:
                             )
                         )
                     )
-                if count % 100 == 0:
-                    progress(89, f"نوشتن عوارض و ویژگی‌ها: {count}")
+            progress(89, f"نوشتن عوارض و ویژگی‌ها: {count}")
         finally:
             if writer:
                 writer.close()

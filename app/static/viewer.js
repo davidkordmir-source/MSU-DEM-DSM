@@ -163,7 +163,6 @@ export class RasterViewer {
     this.images[key] = img;
     this.inputAspects[key] = aspect;
     if (this.gl) this.uploadTexture(key, img);
-    this.canvas.hidden = false;
   }
   zoomBy(factor, point) {
     const next = Math.max(.5, Math.min(32, this.zoom * factor));

@@ -82,6 +82,7 @@ def main():
     listener.listen(128)
     port = listener.getsockname()[1]
     url = f"http://127.0.0.1:{port}"
+    app.state.offline_authorities = {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     def open_when_ready():
         # Ignore inherited proxies only for this loopback health request.

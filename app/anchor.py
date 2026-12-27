@@ -89,13 +89,13 @@ def _lag_check(samples):
     return results
 
 
-def _assess(samples):
+def _assess(samples, controls):
     data = np.asarray([old - local for old, local in samples.values()])
-    if len(data) < 9:
-        return None, None, "کمتر از ۹ سلول متفاوت شبکهٔ DEM برای تطبیق وجود دارد."
-    if min(len({k[axis] for k in samples}) for axis in (0, 1)) < 3:
+    if len(controls) < 9:
+        return None, None, "کمتر از ۹ سلول متفاوت DEM با شواهد محلی زمین برای تطبیق وجود دارد."
+    if min(len({k[axis] for k in controls}) for axis in (0, 1)) < 3:
         return None, None, "پراکندگی مکانی نقاط مقایسه برای تطبیق DEM کافی نیست."
-    bias = float(np.median(data))
+    bias = float(np.median([old - local for old, local in controls.values()]))
     errors = np.abs(data - bias)
     scatter = 1.4826 * float(np.median(errors))
     problem = ""
@@ -160,18 +160,25 @@ def assist(dsm_path, dem_path, output, metadata, *, unit, confirmed, filename, p
                 )
                 yield window, heights, codes, coarse, valid
 
-        samples = {}
+        samples, controls = {}, {}
         supported = common = 0
         for window, heights, codes, coarse, valid in blocks(0):
             supported += int((codes != 0).sum())
             common += int(valid.sum())
-            seeds = valid & ((codes == 1) | (codes == 4))
-            samples.update(_samples(src, grid, window, seeds, coarse, heights, spacing))
+            # Code 4 includes wholly unobservable roofs/canopies. Such cells
+            # can receive a reviewed estimate, but must never establish the
+            # offset used to supply their own missing ground.
+            seeds = valid & (codes == 1)
+            controls.update(_samples(src, grid, window, seeds, coarse, heights, spacing))
+            # Evaluate dispersion over the wider overlap, including flat
+            # surroundings. Sampling only edges overweights large roof rims.
+            samples.update(_samples(src, grid, window, valid & (codes == 4), coarse, heights, spacing))
         if not common:
             raise ProcessingError(
                 "DEM پوشش معتبر مشترک با زمین محدوده ندارد. CRS، محل فایل و NoData را بررسی کنید."
             )
-        bias, scatter, reason = _assess(samples)
+        samples.update(controls)
+        bias, scatter, reason = _assess(samples, controls)
         lag = _lag_check(samples)
         if any(item["suspect"] for item in lag):
             reason = "اختلاف ارتفاع با جابه‌جایی یک پیکسل DEM کمتر می‌شود. هم‌مکانی افقی را بررسی کنید."
@@ -182,7 +189,8 @@ def assist(dsm_path, dem_path, output, metadata, *, unit, confirmed, filename, p
             "reason": reason,
             "bias_m": bias,
             "scatter_m": scatter,
-            "samples": len(samples),
+            "samples": len(controls),
+            "diagnostic_samples": len(samples),
             "coverage_percent": 100 * common / supported,
             "coverage_basis": "valid terrain model cells within the model extent, including any AOI padding",
             "resolution_m": resolution,
@@ -192,7 +200,7 @@ def assist(dsm_path, dem_path, output, metadata, *, unit, confirmed, filename, p
             "datum_dem": datums[0],
             "datum_dsm": datums[1],
             "datum_and_registration": "confirmed by user; no vertical transformation or automatic shift correction",
-            "calibration": "median DEM minus DSM terrain seeds, at most one vote per sampled DEM cell; scatter = 1.4826 MAD",
+            "calibration": "median DEM minus supported DSM terrain seeds (code 1), at most one vote per sampled DEM cell; scatter = 1.4826 median absolute deviation from bias on codes 1 and 4",
             "resampling": "bilinear on terrain grid; nearest validity mask; no increase in vertical or horizontal detail",
         }
         if reason:

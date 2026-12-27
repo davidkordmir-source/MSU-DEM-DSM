@@ -37,7 +37,7 @@
 
   <main id="workspace">
     <section class="page-heading">
-      <div><div class="eyebrow"><span></span> تحلیل ارتفاع نسبی · نسخهٔ ۰٫۶٫۰</div><h1>استخراج عوارض از DSM</h1><p>ارتفاع ساختمان و پوشش گیاهی را از زمین همان نقطه بسنجید و موارد نامطمئن را روی نقشه بررسی کنید.</p></div>
+      <div><div class="eyebrow"><span></span> تحلیل ارتفاع نسبی · نسخهٔ ۰٫۶٫۱</div><h1>استخراج عوارض از DSM</h1><p>ارتفاع ساختمان و پوشش گیاهی را از زمین همان نقطه بسنجید و موارد نامطمئن را روی نقشه بررسی کنید.</p></div>
       <button class="button secondary" id="demo-button"><svg><use href="#i-play"/></svg> امتحان با دادهٔ نمونه</button>
     </section>
 
@@ -141,7 +141,9 @@
             <div class="map-topline"><span id="viewer-status"><span class="status-dot"></span> آمادهٔ دریافت DSM</span></div>
             <div class="comparison-labels" id="comparison-labels" hidden><span>سطح DSM</span><span id="comparison-layer"></span></div>
             <div class="empty-state" id="empty-state"><div class="terrain-symbol"><svg viewBox="0 0 120 100"><path d="m60 12 48 26-48 27L12 38Z" fill="#83d4b2" fill-opacity=".16" stroke="#70ceab"/><path d="m12 51 48 27 48-27M12 65l48 27 48-27" fill="none" stroke="#70ceab" stroke-opacity=".65"/><path d="m36 38 16-12 14 12 8-5 15 11-29 16Z" fill="#9de8be" fill-opacity=".3" stroke="#9de8be"/></svg></div><h3>هر عارضه، ارتفاعی از زمین دارد.</h3><p>DSM را انتخاب کنید تا نمای منطقه را ببینید.<br>سپس ارتفاع دلخواه از زمین را استخراج کنید.</p><button type="button" class="text-button" id="empty-demo">کاوش با دادهٔ نمونه <svg><use href="#i-arrow"/></svg></button></div>
-            <div class="processing-overlay" id="processing-overlay" hidden><div class="spinner"></div><h3 id="progress-message">در حال پردازش…</h3><div class="progress-track"><div id="progress-bar"></div></div><p id="progress-label">۰٪</p></div>
+            <div class="processing-overlay" id="processing-overlay" hidden><div class="spinner"></div><h3 id="progress-message">در حال پردازش…</h3><div class="progress-track"><div id="progress-bar"></div></div><p id="progress-label">۰٪</p>
+              <button type="button" id="cancel-job" class="button secondary" hidden>لغو پردازش</button>
+              <p id="cancel-status" role="status"></p></div>
             <div class="map-controls" id="map-controls" hidden><button type="button" id="zoom-in" aria-label="بزرگ‌نمایی">+</button><button type="button" id="zoom-out" aria-label="کوچک‌نمایی">−</button><button type="button" id="reset-view" aria-label="نمایش کل منطقه"><svg><use href="#i-target"/></svg></button></div>
             <div class="mask-toggle" id="mask-toggle" hidden>
               <label><input type="checkbox" id="show-mask" checked><span></span> انتخاب‌ها</label>
@@ -158,6 +160,9 @@
         </section>
 
         <div id="error-message" class="error-message" role="alert" hidden></div>
+        <button class="button secondary" type="button" id="retry-preview" hidden>دریافت دوبارهٔ نقشهٔ نتیجه</button>
+        <div id="history-warning" class="stale-notice" role="alert" hidden></div>
+        <div id="restore-notice" class="stale-notice" role="status" hidden>نتیجه و تنظیمات آخرین تحلیل موفق بازیابی شدند. برای اجرای تازه، فایل‌ها و پوشهٔ خروجی را دوباره انتخاب کنید.</div>
         <div id="stale-notice" class="stale-notice" role="status" hidden>تنظیمات تغییر کرده‌اند. برای به‌روزرسانی نتیجه، تحلیل را دوباره اجرا کنید.</div>
 
         <section class="review-panel" id="review-panel" aria-labelledby="review-title" hidden>

@@ -52,10 +52,10 @@ class _Buffer(io.RawIOBase):
         return data
 
 
-def stream_results(directory: Path, *, vector_only=False):
+def stream_results(directory: Path, *, vector_only=False, names=None):
     buffer = _Buffer()
     with ZipFile(buffer, "w", compression=ZIP_STORED, allowZip64=True) as archive:
-        for name in result_files(directory, vector_only=vector_only):
+        for name in names or result_files(directory, vector_only=vector_only):
             path = directory / name
             info = ZipInfo.from_file(path, arcname=name)
             with path.open("rb") as source, archive.open(info, "w", force_zip64=True) as target:

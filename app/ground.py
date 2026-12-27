@@ -206,7 +206,7 @@ def estimate_tile(values, *, dx, dy, max_width, profile, diagnostics=False, mixe
     terrain[~valid] = np.nan
     error = np.where(candidates, 0, np.where(mass > 1e-10, error, 0))
     error[~valid] = np.nan
-    result = (terrain.astype("float32"), quality)
+    result = (terrain, quality)
     return result + (error.astype("float32"),) if diagnostics else result
 
 
@@ -282,7 +282,7 @@ def build_ground(
             except rasterio.errors.WindowError as exc:
                 raise ProcessingError("محدودهٔ شیپ‌فایل با DSM هم‌پوشانی ندارد.") from exc
         cols, rows = int(region.width), int(region.height)
-        required = cols * rows * 9 + 32 * 1024**2
+        required = cols * rows * 13 + 32 * 1024**2
         if shutil.disk_usage(output).free < required:
             raise ProcessingError("فضای دیسک برای ذخیرهٔ زمین تخمینی کافی نیست؛ پوشه یا محدوده را تغییر دهید.")
         options = {
@@ -299,9 +299,10 @@ def build_ground(
             "BIGTIFF": "IF_SAFER",
             "NUM_THREADS": str(budget["cpu_threads"]),
         }
+        # A float32 terrain can move an exactly 30 m roof across the threshold.
         terrain = stack.enter_context(
             rasterio.open(
-                output / "ground.tif", "w", **options, dtype="float32", nodata=float("nan"), predictor=3
+                output / "ground.tif", "w", **options, dtype="float64", nodata=float("nan"), predictor=3
             )
         )
         quality = stack.enter_context(
@@ -335,16 +336,26 @@ def build_ground(
         size = min(TILE_SIZE, 256 if budget["memory_mb"] < 2048 else TILE_SIZE)
         bytes_per_tile = (size + 2 * halo_y) * (size + 2 * halo_x) * 320
         workers = max(1, min(budget["cpu_threads"], budget["memory_mb"] * 1024**2 // 4 // bytes_per_tile))
+        # Include only pixels actually present in the clipped halo. Refuse
+        # stencils which cannot fit even a single worker on low-memory hosts.
+        working_set = min(width, size + 2 * halo_x) * min(height, size + 2 * halo_y) * 320
+        if working_set > budget["memory_mb"] * 1024**2 // 2:
+            raise ProcessingError("حافظه برای تخمین زمین کافی نیست. گام تخمین را بیشتر کنید.")
         executor = stack.enter_context(ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ground"))
         pending = deque()
         counts = np.zeros(7, dtype="int64")
         total = math.ceil(cols / size) * math.ceil(rows / size)
         completed = 0
+        fallback_cells = 0
 
         def write_one():
-            nonlocal completed
-            future, window, crop = pending.popleft()
+            nonlocal completed, fallback_cells
+            future, window, crop, fallback = pending.popleft()
             heights, codes, dispersion = future.result()
+            if fallback is not None:
+                fallback_cells += int(fallback.sum())
+                tile_codes = codes[crop]
+                tile_codes[fallback & ((tile_codes == 1) | (tile_codes == 2))] = 3
             errors.write(dispersion[crop], 1, window=window)
             heights, codes = heights[crop], codes[crop]
             terrain.write(heights, 1, window=window)
@@ -362,16 +373,22 @@ def build_ground(
                     min(width, x + int(window.width) + halo_x),
                     min(height, y + int(window.height) + halo_y),
                 )
+                progress(round(100 * completed / total), "خواندن کاشی‌های تخمین زمین")
                 sample = grid.read(1, window=Window(left, top, right - left, bottom - top), masked=True)
                 values = (sample.filled(np.nan) * src.scales[0] + src.offsets[0]) * UNIT_FACTORS[dsm_unit]
-                mixed = None
+                mixed = fallback = None
                 if quartile is not None:
                     first = quartile.read(
                         1, window=Window(left, top, right - left, bottom - top), masked=True
                     )
                     q = (first.filled(np.nan) * src.scales[0] + src.offsets[0]) * UNIT_FACTORS[dsm_unit]
                     mixed = np.isfinite(q) & np.isfinite(values) & (values - q > max(0.7, 0.2 * max(dx, dy)))
-                    values = np.where(mixed, q, values)
+                    # Undeclared NaN/Inf can poison a GDAL average even when
+                    # neighbouring DSM cells are valid. Recover only a finite
+                    # lower quartile, mark its support limited, and leave the
+                    # individual invalid DSM pixels masked at native resolution.
+                    fallback = ~np.isfinite(values) & np.isfinite(q)
+                    values = np.where(mixed | fallback, q, values)
                 crop = (
                     slice(y - top, y - top + int(window.height)),
                     slice(x - left, x - left + int(window.width)),
@@ -390,6 +407,7 @@ def build_ground(
                         ),
                         window,
                         crop,
+                        fallback[crop].copy() if fallback is not None else None,
                     )
                 )
                 # Only one input and one result per worker can be in flight.
@@ -406,6 +424,7 @@ def build_ground(
         "grid_resolution_m": [dx, dy],
         "crs": crs.to_string(),
         "worker_threads": workers,
+        "nonfinite_average_fallback_cells": fallback_cells,
         "quality_codes": {
             "0": "invalid",
             "1": "candidate ground",

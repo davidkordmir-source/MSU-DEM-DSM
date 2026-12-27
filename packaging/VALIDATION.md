@@ -1,13 +1,13 @@
 # Windows x64 offline package checks
 
-## Building release 0.6.0
+## Building version 0.6.1
 
 Build with Python 3.11 or later, MinGW-w64 and NSIS 3.11. Use a fresh checkout without development files in `app/`. The installer, native launcher resource and Windows uninstall entry read their version from `pyproject.toml`. A fully populated cache allows a disconnected rebuild. Hashes in `packaging/windows-lock.json` pin CPython and every Windows wheel.
 
 ```sh
 python tools/build_installer.py --cache /path/to/cache --tool-root /path/to/extracted-debian-tools
 cd downloads
-sha256sum --check MSU-Terrain-Setup-0.6.0-x64.exe.sha256
+sha256sum --check MSU-Terrain-Setup-0.6.1-x64.exe.sha256
 ```
 
 Omit `--tool-root` for system tools. An independent release receipt or a trusted build is needed to authenticate a checksum. The unsigned setup and its adjacent checksum alone cannot establish publisher identity.
@@ -27,6 +27,26 @@ The first command returns a nonzero exit code for missing or altered listed file
 In a separate shell use a development environment with the browser dependency group and Chromium. Set `MSU_TEST_URL=http://127.0.0.1:18361` and `CHROMIUM_PATH` to the local Chromium executable, then run `python tests/browser_smoke.py`. Check a direct native DSM selection and optional coarse DEM selection as well. Confirm that local results and unrecognized user files survive uninstall. Keep original inputs and compare their bytes after processing.
 
 These checks do not establish real-world height accuracy. The independent reference workflow and metric definitions are in [docs/validation.md](../docs/validation.md).
+
+## Desktop regression checks for 0.6.1
+
+- Run `python tests/browser_qa.py` using the local URL above. Run `python tests/desktop_qa.py 18361` separately. Keep the desktop backend running until all browser tests complete.
+- Use a disposable local test account. Cancel the DSM, DEM and folder dialogs, then reopen each. Test both tree navigation and a pasted full path. Verify that the returned selection matches the intended folder exactly before analysis.
+- Generate a 360 × 360 DSM at 0.5 m with a −100 m background and a 90 × 90 roof at −55 m. Pair it with an aligned 6 × 6 DEM at 30 m with a constant −96 m value. Label the roof as 45 m in a complete CSV inventory. Confirm the units and common synthetic datum. Expect 8,100 selected pixels at 45 m for the strict 30 m threshold.
+- Repeat in nested folders with spaces and Persian names. Verify the job directory and compare ZIP entries and the validation CSV with their on-disk counterparts. Compare hashes of both source files before and after processing.
+- Test a path that the local shell cannot open. The application must remain responsive, offer a retry and avoid writing to a different default folder. The operating system, shell, filesystem and GIS libraries jointly determine the usable path length.
+
+## Verification results for 0.6.1
+
+Setup `MSU-Terrain-Setup-0.6.1-x64.exe` is unsigned and contains 69,210,388 bytes. SHA-256 is `7d054835e2d91d4dedcabcd4583c354872bd250bc785957f17bcb878b6e0d068`. The previous installer still matched its published checksum.
+
+- A fresh installation of the downloaded 0.6.0 release matched all 5,029 files in its trusted manifest. Under Wine, the old folder dialog could return the desktop after another path was entered. A 288-character raster path triggered a native dialog error, followed by an unresponsive backend.
+- The 0.6.1 setup and launcher have AMD64 PE32+ headers and matching 0.6.1 version resources. All 4,995 runtime files matched the 26 locked input archives. A fresh per-user install produced the expected desktop and Start menu shortcuts. The staged build, installed payload and Windows verifier agreed on all 5,029 manifest entries. The installed offline smoke test passed with CPython 3.12.10 and Rasterio 1.5.2.
+- A separate upgrade from the downloaded 0.6.0 release matched every 0.6.1 manifest entry. The upgrade and subsequent uninstall preserved 19 synthetic results reports and an unrelated Persian-named file. Uninstall removed the launcher, runtime and desktop shortcut.
+- The installed `MSU-Terrain.exe --no-browser` passed 29 desktop API checks including cancellation, denial of downloads for cancelled jobs and retry with the same input. The DSM, DEM and output folder dialogs cancelled cleanly. In this Wine environment, 288- and 319-character raster paths and 265- and 296-character folder paths produced a Persian retry message. The desktop remained responsive after all four failures.
+- Native selections with 257-character Persian DSM and DEM paths and a 234-character output folder succeeded. The generated job directory was 271 characters long. The 45 m test above produced the expected mask and geometry, one labelled reference with zero synthetic height error, unchanged input hashes and byte-for-byte matches for all 16 result archive and six feature archive entries. The short-path retry passed too.
+- A second workflow using the installed backend with headless Chromium and automated Win32 dialogs selected a sparse 262,144 × 131,072 DSM at 0.5 m and a 30 m DEM. Its 360 × 360 AOI returned 8,100 selected pixels at 45 m. The file occupied 13,635,584 bytes for a 128 GiB logical size. This checks AOI handling and file size. Full-raster throughput remains unmeasured.
+- Tests ran under Wine 10 on Debian 13 using a virtual display and the Microsoft Windows SDK 10.0.22621.2428 x64 UCRT in the test environment only. Native Windows 10/11 hardware, Edge app-window launch, hardware GPU rendering, and SmartScreen remain untested.
 
 ## Release 0.6.0 verification
 

@@ -8,18 +8,18 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Annotated
 from uuid import uuid4
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.aoi import EXTENSIONS, MAX_AOI_BYTES
 from app.demo import make_demo
 from app.desktop import pick_output_directory, pick_raster
-from app.downloads import VECTOR_FILE, result_files, stream_results, vector_files
+from app.downloads import VECTOR_FILE, result_files, stream_results
 from app.previews import build_preview
 from app.processing import ProcessingError, process_dsm, process_rasters
 from app.resources import resource_budget
@@ -48,6 +48,7 @@ FILES = {
     "ground_error.tif": "image/tiff",
     "validation.csv": "text/csv",
 }
+ACTIVE = ("uploading", "queued", "processing", "cancelling")
 jobs: dict[str, dict] = {}
 lock = threading.RLock()
 logger = logging.getLogger(__name__)
@@ -61,6 +62,7 @@ async def lifespan(app: FastAPI):
     app.state.preview_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="preview")
     app.state.previews = {}
     app.state.uploaded_rasters = {}
+    app.state.original_names = {}
     yield
     app.state.executor.shutdown(wait=True)
     app.state.preview_executor.shutdown(wait=True)
@@ -71,7 +73,20 @@ app = FastAPI(title="MSU Terrain · DEM / DSM", lifespan=lifespan, docs_url=None
 
 @app.middleware("http")
 async def limits_and_headers(request: Request, call_next):
+    # The installed launcher knows its bound port. Only its own browser
+    # origin may interact with it. Local CLI clients may omit Origin.
+    allowed = getattr(request.app.state, "offline_authorities", None)
+    host = request.headers.get("host", "").lower()
+    origin = request.headers.get("origin")
+    if allowed and (
+        host not in allowed
+        or (origin is not None and origin != f"http://{host}")
+        or request.headers.get("sec-fetch-site") == "cross-site"
+    ):
+        return JSONResponse({"detail": "درخواست فقط از نشانی محلی برنامه پذیرفته می‌شود."}, status_code=403)
     response = await call_next(request)
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store"
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "same-origin"
     response.headers["Content-Security-Policy"] = (
@@ -158,10 +173,14 @@ async def stage_input(request: Request, file: Annotated[UploadFile, File()]):
     token = uuid4().hex
     directory = DATA / "inputs" / token
     directory.mkdir(parents=True)
-    path = directory / name
+    # Keep untrusted display names out of the filesystem. Long Unicode
+    # names must not consume part of the Windows path budget.
+    path = directory / "input.tif"
     try:
         size = await _save_upload(file, path)
-        request.app.state.uploaded_rasters[token] = path
+        with lock:
+            request.app.state.uploaded_rasters[token] = path
+            request.app.state.original_names[token] = name
         return {"token": token, "name": name, "size": size}
     except BaseException:
         shutil.rmtree(directory, ignore_errors=True)
@@ -196,7 +215,7 @@ def start_preview(request: Request, token: Annotated[str, Form()]):
                     entry.update(progress=value, message=message)
 
             result = build_preview(path, directory, progress)
-            result["filename"] = path.name
+            result["filename"] = request.app.state.original_names.get(token, path.name)
             with lock:
                 entry.update(status="complete", progress=100, result=result)
         except Exception as exc:
@@ -256,7 +275,7 @@ def _cleanup() -> None:
         if not path.is_dir() or not re.fullmatch(r"[a-f0-9]{32}", path.name):
             continue
         with lock:
-            active = jobs.get(path.name, {}).get("status") in ("uploading", "queued", "processing")
+            active = jobs.get(path.name, {}).get("status") in ACTIVE
             if not active and path.stat().st_mtime < cutoff:
                 shutil.rmtree(path, ignore_errors=True)
                 jobs.pop(path.name, None)
@@ -264,7 +283,7 @@ def _cleanup() -> None:
         active_inputs = {
             Path(source).parent
             for job in jobs.values()
-            if job["status"] in ("uploading", "queued", "processing")
+            if job["status"] in ACTIVE
             for source in job.get("input_paths", [])
         }
         previews = getattr(app.state, "previews", {})
@@ -287,12 +306,14 @@ def _cleanup() -> None:
                 if not active and directory.stat().st_mtime < cutoff:
                     shutil.rmtree(directory, ignore_errors=True)
                     (uploaded if category == "inputs" else previews).pop(directory.name, None)
+                    if category == "inputs":
+                        app.state.original_names.pop(directory.name, None)
 
 
 def _reserve() -> tuple[str, Path]:
     _cleanup()
     with lock:
-        if sum(j["status"] in ("uploading", "queued", "processing") for j in jobs.values()) >= 3:
+        if sum(j["status"] in ACTIVE for j in jobs.values()) >= 3:
             raise HTTPException(429, "صف پردازش پر است؛ پس از پایان یک پردازش دوباره تلاش کنید.")
         job_id = uuid4().hex
         directory = DATA / job_id
@@ -312,39 +333,107 @@ def _update(job_id: str, **changes):
         jobs[job_id].update(changes)
 
 
+class JobCancelled(Exception):
+    """Cooperative cancellation at an I/O, tile or validation boundary."""
+
+
+def _checkpoint(job_id, **changes):
+    with lock:
+        if jobs[job_id]["status"] == "cancelling":
+            raise JobCancelled
+        jobs[job_id].update(changes)
+
+
+def _cleanup_job_inputs(directory):
+    for name in ("dem.tif", "dsm.tif", "reference.csv"):
+        try:
+            (directory / name).unlink(missing_ok=True)
+        except OSError:
+            logger.warning("Could not remove temporary input for %s", directory.name)
+    shutil.rmtree(directory / "aoi", ignore_errors=True)
+
+
+@app.post("/api/jobs/{job_id}/cancel")
+def cancel_job(job_id: str):
+    with lock:
+        job = jobs.get(job_id)
+        if not job:
+            raise HTTPException(404, "پردازش پیدا نشد.")
+        if job["status"] == "queued":
+            _cleanup_job_inputs(DATA / job_id)
+            job.pop("input_paths", None)
+            job.update(status="cancelled", message="پردازش از صف برداشته شد.")
+        if job["status"] == "cancelled":
+            return {"status": "cancelled"}
+        if job["status"] not in ("queued", "processing", "cancelling"):
+            raise HTTPException(409, "این پردازش دیگر قابل لغو نیست.")
+        job.update(status="cancelling", message="در حال لغو و پاک‌سازی خروجی ناقص…")
+        return {"status": "cancelling"}
+
+
 def _run(job_id: str, directory: Path, options: dict, demo: bool = False, sources=None, destination=None):
-    _update(job_id, status="processing", message="آماده‌سازی")
     output = destination / f"MSU-{job_id}" if destination else directory / "output"
     own_output = False
+    failure = None
+    with lock:
+        if job_id not in jobs or jobs[job_id]["status"] == "cancelled":
+            return
+        jobs[job_id].update(status="processing", message="آماده‌سازی")
     try:
         output.mkdir(exist_ok=False)
         own_output = True
-        _update(job_id, output_directory=str(output), permanent_output=destination is not None)
+        _checkpoint(job_id, output_directory=str(output), permanent_output=destination is not None)
         if demo:
             make_demo(directory)
         inputs = sources or (directory / "dsm.tif",)
         processor = process_dsm if len(inputs) == 1 else process_rasters
         report = processor(
-            *inputs, output, progress=lambda pct, msg: _update(job_id, progress=pct, message=msg), **options
+            *inputs,
+            output,
+            progress=lambda pct, msg: _checkpoint(job_id, progress=pct, message=msg),
+            **options,
         )
-        _update(job_id, status="complete", progress=100, message="پردازش کامل شد", result=report, demo=demo)
+        # Commit under the same lock as cancellation. A failed cache write
+        # must never destroy a finished permanent result.
         with lock:
-            (directory / "job.json").write_text(
-                json.dumps(jobs[job_id], ensure_ascii=False), encoding="utf-8"
-            )
+            _checkpoint(job_id)
+            job = jobs[job_id]
+            job.pop("input_paths", None)
+            job.update(status="complete", progress=100, message="پردازش کامل شد", result=report, demo=demo)
+            try:
+                cache = directory / "job.tmp"
+                cache.write_text(json.dumps(job, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+                cache.replace(directory / "job.json")
+            except (OSError, ValueError):
+                logger.exception("Cannot persist job history %s", job_id)
+                job["message"] = "پردازش کامل شد. سابقهٔ اجرا ذخیره نشد. خروجی‌ها را اکنون دریافت کنید."
+    except JobCancelled:
+        failure = ("cancelled", "پردازش لغو شد. می‌توانید دوباره اجرا کنید.")
     except ProcessingError as exc:
-        _update(job_id, status="error", message=str(exc))
-        if own_output:
-            shutil.rmtree(output, ignore_errors=True)
+        failure = ("error", str(exc))
     except Exception:
         logger.exception("Raster processing failed for job %s", job_id)
-        _update(job_id, status="error", message="پردازش انجام نشد. سلامت فایل و فضای دیسک را بررسی کنید.")
-        if own_output:
-            shutil.rmtree(output, ignore_errors=True)
+        failure = ("error", "پردازش انجام نشد. سلامت فایل و فضای دیسک را بررسی کنید.")
     finally:
-        for name in ("dem.tif", "dsm.tif", "reference.csv"):
-            (directory / name).unlink(missing_ok=True)
-        shutil.rmtree(directory / "aoi", ignore_errors=True)
+        _cleanup_job_inputs(directory)
+        if failure:
+            status, message = failure
+            if own_output:
+                # Preserve unrelated files a user may have placed in a
+                # permanent destination while computation was in progress.
+                if destination:
+                    try:
+                        for path in output.iterdir():
+                            if path.name in FILES or VECTOR_FILE.fullmatch(path.name):
+                                path.unlink(missing_ok=True)
+                        output.rmdir()
+                    except OSError:
+                        message += " پوشهٔ خروجی کامل پاک نشد. آن را بررسی کنید."
+                else:
+                    shutil.rmtree(output, ignore_errors=True)
+            with lock:
+                jobs[job_id].pop("input_paths", None)
+                _update(job_id, status=status, message=message)
 
 
 def _options(
@@ -392,7 +481,9 @@ def _dsm_options(
 
 async def _save_upload(upload: UploadFile, path: Path, limit=None):
     size = 0
-    with path.open("wb") as target:
+    if upload.size is not None and shutil.disk_usage(path.parent).free < upload.size + 8 * 1024**2:
+        raise HTTPException(507, "فضای ذخیرهٔ موقت کافی نیست. فایل را با انتخابگر دسکتاپ باز کنید.")
+    with path.open("xb") as target:
         while chunk := await upload.read(1024**2):
             size += len(chunk)
             if limit is not None and size > limit:
@@ -413,7 +504,13 @@ async def _save_aoi(uploads: list[UploadFile], directory: Path):
     remaining = MAX_AOI_BYTES
     for upload in uploads:
         name = Path((upload.filename or "").replace("\\", "/")).name
-        if Path(name).suffix.lower() not in EXTENSIONS | {".zip"} or name.casefold() in names:
+        if (
+            Path(name).suffix.lower() not in EXTENSIONS | {".zip"}
+            or name.casefold() in names
+            or ":" in name
+            or PureWindowsPath(name).is_reserved()
+            or len(name.encode()) > 255
+        ):
             raise HTTPException(422, "پسوند یا نام فایل محدوده معتبر نیست.")
         names.add(name.casefold())
         remaining -= await _save_upload(upload, directory / name, limit=remaining)
@@ -443,6 +540,8 @@ async def create_job(
     aoi_files: Annotated[list[UploadFile] | None, File()] = None,
 ):
     pair = bool(dem or dem_token)
+    if same_datum and not pair:
+        raise HTTPException(422, "ورودی DEM برای تفریق مستقیم الزامی است.")
     if not math.isfinite(review_margin) or not 0.1 <= review_margin <= 100:
         raise HTTPException(422, "حاشیهٔ بازبینی باید بین ۰٫۱ و ۱۰۰ متر باشد.")
     if reference and not (reference.filename or "").lower().endswith(".csv"):
@@ -474,8 +573,10 @@ async def create_job(
             raise HTTPException(422, "یک فایل DSM انتخاب کنید.")
         inputs.append(_local_path(request, token) if token else upload)
     names = tuple(
-        item.name if isinstance(item, Path) else Path((item.filename or "").replace("\\", "/")).name[:180]
-        for item in inputs
+        request.app.state.original_names.get(token, item.name)
+        if isinstance(item, Path)
+        else Path((item.filename or "").replace("\\", "/")).name
+        for item, (_, token) in zip(inputs, pairs, strict=True)
     )
     if any(Path(name).suffix.lower() not in (".tif", ".tiff") for name in names):
         raise HTTPException(422, "فقط فایل GeoTIFF با پسوند tif یا tiff قابل استفاده است.")
@@ -541,11 +642,21 @@ def get_job(job_id: str):
         if job_id not in jobs:
             saved = DATA / job_id / "job.json"
             if saved.exists() and saved.stat().st_mtime >= time.time() - RETENTION_SECONDS:
-                jobs[job_id] = json.loads(saved.read_text(encoding="utf-8"))
+                try:
+                    snapshot = json.loads(saved.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    snapshot = None
+                if (
+                    isinstance(snapshot, dict)
+                    and snapshot.get("id") == job_id
+                    and snapshot.get("status") == "complete"
+                    and isinstance(snapshot.get("result"), dict)
+                ):
+                    jobs[job_id] = snapshot
         job = jobs.get(job_id)
         if not job:
             raise HTTPException(404, "پردازش یافت نشد یا فایل‌های موقت آن منقضی شده‌اند.")
-        return dict(job)
+        return {k: v for k, v in job.items() if k != "input_paths"}
 
 
 @app.get("/api/jobs/{job_id}/files/{filename}")
@@ -556,17 +667,33 @@ def download(job_id: str, filename: str):
     directory = Path(job.get("output_directory", DATA / job_id / "output"))
     if filename in ("results.zip", "features.zip"):
         vector_only = filename == "features.zip"
-        if (vector_only and not vector_files(directory)) or not all(
-            (directory / name).is_file() for name in result_files(directory, vector_only=vector_only)
+        report = job["result"]
+        expected = set(report["vector"]["files"]) | {"report.json"}
+        if not vector_only:
+            expected.update({"height.tif", "mask.tif", "extracted.tif"})
+            if report.get("decision"):
+                expected.update({"decision.tif", "uncertainty.tif", "provenance.tif"})
+            if report.get("ground_estimation"):
+                expected.update({"ground.tif", "ground_quality.tif"})
+                if report.get("decision"):
+                    expected.add("ground_error.tif")
+            if report.get("validation"):
+                expected.add("validation.csv")
+        if (
+            not directory.is_dir()
+            or set(result_files(directory, vector_only=vector_only)) != expected
+            or not all(
+                (directory / name).is_file() and not (directory / name).is_symlink() for name in expected
+            )
         ):
             raise HTTPException(404, "فایل خروجی در دسترس نیست.")
         return StreamingResponse(
-            stream_results(directory, vector_only=vector_only),
+            stream_results(directory, vector_only=vector_only, names=sorted(expected)),
             media_type="application/zip",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
     path = directory / filename
-    if not path.is_file():
+    if not path.is_file() or path.is_symlink():
         raise HTTPException(404, "فایل خروجی در دسترس نیست.")
     return FileResponse(
         path,
