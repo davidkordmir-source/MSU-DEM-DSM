@@ -1,0 +1,820 @@
+{
+  "synthetic_0.5.0": {
+    "broad": {
+      "expected_px": 230400,
+      "tp_px": 0,
+      "fp_px": 0,
+      "object_pixels_mae_m": 44.8127,
+      "missing_px": 0,
+      "decision": {}
+    },
+    "edge": {
+      "expected_px": 70225,
+      "tp_px": 1,
+      "fp_px": 0,
+      "object_pixels_mae_m": 46.7012,
+      "missing_px": 0,
+      "decision": {}
+    },
+    "cluster": {
+      "expected_px": 355216,
+      "tp_px": 354943,
+      "fp_px": 0,
+      "object_pixels_mae_m": 0.0516,
+      "missing_px": 0,
+      "decision": {}
+    },
+    "thin": {
+      "expected_px": 676,
+      "tp_px": 676,
+      "fp_px": 0,
+      "object_pixels_mae_m": 0.0,
+      "missing_px": 0,
+      "decision": {}
+    },
+    "slope": {
+      "expected_px": 83700,
+      "tp_px": 83700,
+      "fp_px": 0,
+      "object_pixels_mae_m": 0.0,
+      "missing_px": 0,
+      "decision": {}
+    },
+    "forest": {
+      "expected_px": 131808,
+      "tp_px": 123378,
+      "fp_px": 47,
+      "object_pixels_mae_m": 0.9316,
+      "missing_px": 0,
+      "decision": {}
+    },
+    "nodata": {
+      "expected_px": 121540,
+      "tp_px": 121540,
+      "fp_px": 0,
+      "object_pixels_mae_m": 0.0,
+      "missing_px": 0,
+      "decision": {}
+    },
+    "rolling": {
+      "expected_px": 16900,
+      "tp_px": 16900,
+      "fp_px": 8040,
+      "object_pixels_mae_m": 6.5634,
+      "missing_px": 0,
+      "decision": {}
+    }
+  },
+  "synthetic_0.6.0": {
+    "broad": {
+      "expected_px": 230400,
+      "tp_px": 230400,
+      "fp_px": 0,
+      "object_pixels_mae_m": 0.0,
+      "missing_px": 0,
+      "decision": {
+        "review_margin_m": 2.0,
+        "confirmed_pixels": 230400,
+        "below_pixels": 288000,
+        "uncertain_pixels": 0,
+        "unsupported_pixels": 0,
+        "uncertain_selected_pixels": 0,
+        "unsupported_selected_pixels": 0,
+        "nodata_or_outside_pixels": 0,
+        "provenance_pixels": [
+          0,
+          288000,
+          230400,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "provenance_codes": {
+          "0": "unknown",
+          "1": "seed",
+          "2": "plane",
+          "3": "limited",
+          "4": "ambiguous",
+          "5": "DEM anchor",
+          "6": "DEM disagreement",
+          "7": "direct DEM"
+        },
+        "method": "Numeric mask is independent. Review half-width = max(user margin, 2 x terrain diagnostic). Limited fits, anchor use and disagreement require review. Flat or absent support is unknown. No calibrated coverage probability."
+      }
+    },
+    "edge": {
+      "expected_px": 70225,
+      "tp_px": 70225,
+      "fp_px": 0,
+      "object_pixels_mae_m": 0.0,
+      "missing_px": 0,
+      "decision": {
+        "review_margin_m": 2.0,
+        "confirmed_pixels": 26977,
+        "below_pixels": 375999,
+        "uncertain_pixels": 43248,
+        "unsupported_pixels": 72176,
+        "uncertain_selected_pixels": 43248,
+        "unsupported_selected_pixels": 0,
+        "nodata_or_outside_pixels": 0,
+        "provenance_pixels": [
+          0,
+          376528,
+          26448,
+          43248,
+          72176,
+          0,
+          0,
+          0
+        ],
+        "provenance_codes": {
+          "0": "unknown",
+          "1": "seed",
+          "2": "plane",
+          "3": "limited",
+          "4": "ambiguous",
+          "5": "DEM anchor",
+          "6": "DEM disagreement",
+          "7": "direct DEM"
+        },
+        "method": "Numeric mask is independent. Review half-width = max(user margin, 2 x terrain diagnostic). Limited fits, anchor use and disagreement require review. Flat or absent support is unknown. No calibrated coverage probability."
+      }
+    },
+    "cluster": {
+      "expected_px": 355216,
+      "tp_px": 355216,
+      "fp_px": 0,
+      "object_pixels_mae_m": 0.0,
+      "missing_px": 0,
+      "decision": {
+        "review_margin_m": 2.0,
+        "confirmed_pixels": 355216,
+        "below_pixels": 163184,
+        "uncertain_pixels": 0,
+        "unsupported_pixels": 0,
+        "uncertain_selected_pixels": 0,
+        "unsupported_selected_pixels": 0,
+        "nodata_or_outside_pixels": 0,
+        "provenance_pixels": [
+          0,
+          177344,
+          341056,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "provenance_codes": {
+          "0": "unknown",
+          "1": "seed",
+          "2": "plane",
+          "3": "limited",
+          "4": "ambiguous",
+          "5": "DEM anchor",
+          "6": "DEM disagreement",
+          "7": "direct DEM"
+        },
+        "method": "Numeric mask is independent. Review half-width = max(user margin, 2 x terrain diagnostic). Limited fits, anchor use and disagreement require review. Flat or absent support is unknown. No calibrated coverage probability."
+      }
+    },
+    "thin": {
+      "expected_px": 676,
+      "tp_px": 676,
+      "fp_px": 0,
+      "object_pixels_mae_m": 0.0,
+      "missing_px": 0,
+      "decision": {
+        "review_margin_m": 2.0,
+        "confirmed_pixels": 0,
+        "below_pixels": 512156,
+        "uncertain_pixels": 676,
+        "unsupported_pixels": 5568,
+        "uncertain_selected_pixels": 676,
+        "unsupported_selected_pixels": 0,
+        "nodata_or_outside_pixels": 0,
+        "provenance_pixels": [
+          0,
+          512832,
+          0,
+          0,
+          5568,
+          0,
+          0,
+          0
+        ],
+        "provenance_codes": {
+          "0": "unknown",
+          "1": "seed",
+          "2": "plane",
+          "3": "limited",
+          "4": "ambiguous",
+          "5": "DEM anchor",
+          "6": "DEM disagreement",
+          "7": "direct DEM"
+        },
+        "method": "Numeric mask is independent. Review half-width = max(user margin, 2 x terrain diagnostic). Limited fits, anchor use and disagreement require review. Flat or absent support is unknown. No calibrated coverage probability."
+      }
+    },
+    "slope": {
+      "expected_px": 83700,
+      "tp_px": 83700,
+      "fp_px": 0,
+      "object_pixels_mae_m": 0.003,
+      "missing_px": 0,
+      "decision": {
+        "review_margin_m": 2.0,
+        "confirmed_pixels": 83700,
+        "below_pixels": 434636,
+        "uncertain_pixels": 64,
+        "unsupported_pixels": 0,
+        "uncertain_selected_pixels": 0,
+        "unsupported_selected_pixels": 0,
+        "nodata_or_outside_pixels": 0,
+        "provenance_pixels": [
+          0,
+          435760,
+          82576,
+          64,
+          0,
+          0,
+          0,
+          0
+        ],
+        "provenance_codes": {
+          "0": "unknown",
+          "1": "seed",
+          "2": "plane",
+          "3": "limited",
+          "4": "ambiguous",
+          "5": "DEM anchor",
+          "6": "DEM disagreement",
+          "7": "direct DEM"
+        },
+        "method": "Numeric mask is independent. Review half-width = max(user margin, 2 x terrain diagnostic). Limited fits, anchor use and disagreement require review. Flat or absent support is unknown. No calibrated coverage probability."
+      }
+    },
+    "forest": {
+      "expected_px": 131808,
+      "tp_px": 131808,
+      "fp_px": 0,
+      "object_pixels_mae_m": 0.0,
+      "missing_px": 0,
+      "decision": {
+        "review_margin_m": 2.0,
+        "confirmed_pixels": 109815,
+        "below_pixels": 364622,
+        "uncertain_pixels": 43963,
+        "unsupported_pixels": 0,
+        "uncertain_selected_pixels": 21993,
+        "unsupported_selected_pixels": 0,
+        "nodata_or_outside_pixels": 0,
+        "provenance_pixels": [
+          0,
+          288000,
+          230400,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "provenance_codes": {
+          "0": "unknown",
+          "1": "seed",
+          "2": "plane",
+          "3": "limited",
+          "4": "ambiguous",
+          "5": "DEM anchor",
+          "6": "DEM disagreement",
+          "7": "direct DEM"
+        },
+        "method": "Numeric mask is independent. Review half-width = max(user margin, 2 x terrain diagnostic). Limited fits, anchor use and disagreement require review. Flat or absent support is unknown. No calibrated coverage probability."
+      }
+    },
+    "nodata": {
+      "expected_px": 121540,
+      "tp_px": 121540,
+      "fp_px": 0,
+      "object_pixels_mae_m": 0.0,
+      "missing_px": 0,
+      "decision": {
+        "review_margin_m": 2.0,
+        "confirmed_pixels": 121540,
+        "below_pixels": 346400,
+        "uncertain_pixels": 0,
+        "unsupported_pixels": 0,
+        "uncertain_selected_pixels": 0,
+        "unsupported_selected_pixels": 0,
+        "nodata_or_outside_pixels": 50460,
+        "provenance_pixels": [
+          0,
+          349344,
+          118596,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "provenance_codes": {
+          "0": "unknown",
+          "1": "seed",
+          "2": "plane",
+          "3": "limited",
+          "4": "ambiguous",
+          "5": "DEM anchor",
+          "6": "DEM disagreement",
+          "7": "direct DEM"
+        },
+        "method": "Numeric mask is independent. Review half-width = max(user margin, 2 x terrain diagnostic). Limited fits, anchor use and disagreement require review. Flat or absent support is unknown. No calibrated coverage probability."
+      }
+    },
+    "rolling": {
+      "expected_px": 16900,
+      "tp_px": 16900,
+      "fp_px": 0,
+      "object_pixels_mae_m": 0.8586,
+      "missing_px": 0,
+      "decision": {
+        "review_margin_m": 2.0,
+        "confirmed_pixels": 4975,
+        "below_pixels": 490061,
+        "uncertain_pixels": 23364,
+        "unsupported_pixels": 0,
+        "uncertain_selected_pixels": 11925,
+        "unsupported_selected_pixels": 0,
+        "nodata_or_outside_pixels": 0,
+        "provenance_pixels": [
+          0,
+          479264,
+          38944,
+          192,
+          0,
+          0,
+          0,
+          0
+        ],
+        "provenance_codes": {
+          "0": "unknown",
+          "1": "seed",
+          "2": "plane",
+          "3": "limited",
+          "4": "ambiguous",
+          "5": "DEM anchor",
+          "6": "DEM disagreement",
+          "7": "direct DEM"
+        },
+        "method": "Numeric mask is independent. Review half-width = max(user margin, 2 x terrain diagnostic). Limited fits, anchor use and disagreement require review. Flat or absent support is unknown. No calibrated coverage probability."
+      }
+    }
+  },
+  "neon_0.5.0": {
+    "source": "NEON Data Skills Teaching Data Subsets, Leah Wasser & Megan A. Jones, CC BY 4.0",
+    "doi": "https://doi.org/10.6084/m9.figshare.2009586.v10",
+    "zip_md5": "78135b4fd4b9be7447077bcf4108eabe",
+    "protocol": "DSM-only defaults, >30 m. Native 1 m pixels, DSM - DTM reference, estimate minus reference. Includes negative values and all finite estimates regardless of support. Near-threshold range [28,32] m.",
+    "limits": "Shared LiDAR source. This is pixel agreement with reference terrain, not independent surveyed building heights or object accuracy.",
+    "HARV": {
+      "shape": [
+        1367,
+        1697
+      ],
+      "crs": "EPSG:32618",
+      "settings": {
+        "method": "multiscale_opening_local_planes_v1",
+        "estimated": true,
+        "profile": "urban",
+        "max_object_width_m": 200.0,
+        "requested_grid_m": 2.0,
+        "grid_resolution_m": [
+          2.0,
+          2.0
+        ],
+        "crs": "EPSG:32618",
+        "worker_threads": 4,
+        "quality_codes": {
+          "0": "invalid",
+          "1": "candidate ground",
+          "2": "local plane",
+          "3": "limited support"
+        },
+        "quality_pixels": [
+          0,
+          37040,
+          543676,
+          0
+        ],
+        "limitation": "زمین از خود DSM تخمین زده شده و اندازه‌گیری مستقیم زمین نیست. زیر ساختمان‌های پهن، پوشش متراکم، لبهٔ فایل و زمین ناهموار ممکن است ارتفاع کم یا زیاد برآورد شود. اگر زمین در DSM دیده نشود، ارتفاع واقعی از این فایل به‌تنهایی قابل تعیین نیست.",
+        "quality_note": "Support codes are internal model diagnostics, not confidence or verified ground.",
+        "context_outside_aoi": true
+      },
+      "all": {
+        "reference_pixels": 2319798,
+        "estimated_pixels": 2319798,
+        "coverage": 1.0,
+        "ground_quality_pixels": {
+          "invalid": 0,
+          "candidate ground": 147923,
+          "local plane": 2171875,
+          "limited support": 0
+        },
+        "bias_m": -0.7718617784552383,
+        "mae_m": 2.753834852588237,
+        "rmse_m": 3.6065193361475556
+      },
+      "tall": {
+        "reference_pixels": 415,
+        "estimated_pixels": 415,
+        "coverage": 1.0,
+        "ground_quality_pixels": {
+          "invalid": 0,
+          "candidate ground": 0,
+          "local plane": 415,
+          "limited support": 0
+        },
+        "bias_m": -0.5937038329710443,
+        "mae_m": 2.708868762096727,
+        "rmse_m": 3.2856093969418048
+      },
+      "near_threshold": {
+        "reference_pixels": 3624,
+        "estimated_pixels": 3624,
+        "coverage": 1.0,
+        "ground_quality_pixels": {
+          "invalid": 0,
+          "candidate ground": 0,
+          "local plane": 3624,
+          "limited support": 0
+        },
+        "bias_m": -0.8040861999225406,
+        "mae_m": 2.415473451677537,
+        "rmse_m": 3.0562661712306145
+      },
+      "selected": {
+        "tp": 168,
+        "fp": 30427,
+        "fn": 247,
+        "recall": 0.40481927710843374,
+        "precision": 0.005491093315901291
+      },
+      "confirmed": null
+    },
+    "SJER": {
+      "shape": [
+        2178,
+        2005
+      ],
+      "crs": "EPSG:32611",
+      "settings": {
+        "method": "multiscale_opening_local_planes_v1",
+        "estimated": true,
+        "profile": "urban",
+        "max_object_width_m": 200.0,
+        "requested_grid_m": 2.0,
+        "grid_resolution_m": [
+          2.0,
+          2.0
+        ],
+        "crs": "EPSG:32611",
+        "worker_threads": 4,
+        "quality_codes": {
+          "0": "invalid",
+          "1": "candidate ground",
+          "2": "local plane",
+          "3": "limited support"
+        },
+        "quality_pixels": [
+          0,
+          400061,
+          692206,
+          0
+        ],
+        "limitation": "زمین از خود DSM تخمین زده شده و اندازه‌گیری مستقیم زمین نیست. زیر ساختمان‌های پهن، پوشش متراکم، لبهٔ فایل و زمین ناهموار ممکن است ارتفاع کم یا زیاد برآورد شود. اگر زمین در DSM دیده نشود، ارتفاع واقعی از این فایل به‌تنهایی قابل تعیین نیست.",
+        "quality_note": "Support codes are internal model diagnostics, not confidence or verified ground.",
+        "context_outside_aoi": true
+      },
+      "all": {
+        "reference_pixels": 4366890,
+        "estimated_pixels": 4366890,
+        "coverage": 1.0,
+        "ground_quality_pixels": {
+          "invalid": 0,
+          "candidate ground": 1599800,
+          "local plane": 2767090,
+          "limited support": 0
+        },
+        "bias_m": 3.4135709951806037,
+        "mae_m": 4.011795184304725,
+        "rmse_m": 6.913131615811148
+      },
+      "tall": {
+        "reference_pixels": 20,
+        "estimated_pixels": 20,
+        "coverage": 1.0,
+        "ground_quality_pixels": {
+          "invalid": 0,
+          "candidate ground": 0,
+          "local plane": 20,
+          "limited support": 0
+        },
+        "bias_m": 0.5155704498291016,
+        "mae_m": 0.6349489212036132,
+        "rmse_m": 0.7517131045396183
+      },
+      "near_threshold": {
+        "reference_pixels": 101,
+        "estimated_pixels": 101,
+        "coverage": 1.0,
+        "ground_quality_pixels": {
+          "invalid": 0,
+          "candidate ground": 0,
+          "local plane": 101,
+          "limited support": 0
+        },
+        "bias_m": -0.11706380560846612,
+        "mae_m": 2.3505855598072016,
+        "rmse_m": 3.6418389684660504
+      },
+      "selected": {
+        "tp": 20,
+        "fp": 38094,
+        "fn": 0,
+        "recall": 1.0,
+        "precision": 0.0005247415647793461
+      },
+      "confirmed": null
+    }
+  },
+  "neon_0.6.0": {
+    "source": "NEON Data Skills Teaching Data Subsets, Leah Wasser & Megan A. Jones, CC BY 4.0",
+    "doi": "https://doi.org/10.6084/m9.figshare.2009586.v10",
+    "zip_md5": "78135b4fd4b9be7447077bcf4108eabe",
+    "protocol": "DSM-only defaults, >30 m. Native 1 m pixels, DSM - DTM reference, estimate minus reference. Includes negative values and all finite estimates regardless of support. Near-threshold range [28,32] m.",
+    "limits": "Shared LiDAR source. This is pixel agreement with reference terrain, not independent surveyed building heights or object accuracy.",
+    "HARV": {
+      "shape": [
+        1367,
+        1697
+      ],
+      "crs": "EPSG:32618",
+      "settings": {
+        "method": "adaptive_opening_local_planes_v2",
+        "estimated": true,
+        "profile": "urban",
+        "max_object_width_m": 200.0,
+        "requested_grid_m": 2.0,
+        "grid_resolution_m": [
+          2.0,
+          2.0
+        ],
+        "crs": "EPSG:32618",
+        "worker_threads": 4,
+        "quality_codes": {
+          "0": "invalid",
+          "1": "candidate ground",
+          "2": "local plane",
+          "3": "limited support",
+          "4": "ambiguous relief or absent ground support",
+          "5": "bias-adjusted coarse DEM, review",
+          "6": "DEM disagreement, DSM retained"
+        },
+        "quality_pixels": [
+          0,
+          70638,
+          509892,
+          186,
+          0,
+          0,
+          0
+        ],
+        "limitation": "زمین از روی داده‌های ورودی تخمین زده شده و اندازه‌گیری مستقیم زمین نیست. زیر ساختمان‌های پهن، پوشش متراکم، لبهٔ فایل و زمین ناهموار ممکن است ارتفاع کم یا زیاد برآورد شود. اگر زمین در DSM دیده نشود، ارتفاع واقعی از این فایل به‌تنهایی قابل تعیین نیست.",
+        "quality_note": "Support codes are internal model diagnostics, not confidence or verified ground.",
+        "context_outside_aoi": true,
+        "anchor": null
+      },
+      "all": {
+        "reference_pixels": 2319798,
+        "estimated_pixels": 2319798,
+        "coverage": 1.0,
+        "ground_quality_pixels": {
+          "invalid": 0,
+          "candidate ground": 282201,
+          "local plane": 2036994,
+          "limited support": 603,
+          "ambiguous relief or absent ground support": 0,
+          "bias-adjusted coarse DEM, review": 0,
+          "DEM disagreement, DSM retained": 0
+        },
+        "bias_m": -0.4762274110424189,
+        "mae_m": 0.6265023924923302,
+        "rmse_m": 0.9098044826470337,
+        "decision": {
+          "below": 2315115,
+          "confirmed": 37,
+          "uncertain": 4646,
+          "unsupported": 0,
+          "nodata": 0
+        },
+        "supported_fraction": 1.0
+      },
+      "tall": {
+        "reference_pixels": 415,
+        "estimated_pixels": 415,
+        "coverage": 1.0,
+        "ground_quality_pixels": {
+          "invalid": 0,
+          "candidate ground": 3,
+          "local plane": 412,
+          "limited support": 0,
+          "ambiguous relief or absent ground support": 0,
+          "bias-adjusted coarse DEM, review": 0,
+          "DEM disagreement, DSM retained": 0
+        },
+        "bias_m": -0.28709110581731223,
+        "mae_m": 0.503708175291498,
+        "rmse_m": 0.6877404342289434,
+        "decision": {
+          "below": 0,
+          "confirmed": 37,
+          "uncertain": 378,
+          "unsupported": 0,
+          "nodata": 0
+        },
+        "supported_fraction": 1.0
+      },
+      "near_threshold": {
+        "reference_pixels": 3624,
+        "estimated_pixels": 3624,
+        "coverage": 1.0,
+        "ground_quality_pixels": {
+          "invalid": 0,
+          "candidate ground": 43,
+          "local plane": 3580,
+          "limited support": 1,
+          "ambiguous relief or absent ground support": 0,
+          "bias-adjusted coarse DEM, review": 0,
+          "DEM disagreement, DSM retained": 0
+        },
+        "bias_m": -0.30039153614844183,
+        "mae_m": 0.486159084648486,
+        "rmse_m": 0.6404389446600272,
+        "decision": {
+          "below": 1014,
+          "confirmed": 6,
+          "uncertain": 2604,
+          "unsupported": 0,
+          "nodata": 0
+        },
+        "supported_fraction": 1.0
+      },
+      "selected": {
+        "tp": 304,
+        "fp": 77,
+        "fn": 111,
+        "recall": 0.7325301204819277,
+        "precision": 0.7979002624671916
+      },
+      "confirmed": {
+        "tp": 37,
+        "fp": 0,
+        "fn": 378,
+        "recall": 0.0891566265060241,
+        "precision": 1.0
+      }
+    },
+    "SJER": {
+      "shape": [
+        2178,
+        2005
+      ],
+      "crs": "EPSG:32611",
+      "settings": {
+        "method": "adaptive_opening_local_planes_v2",
+        "estimated": true,
+        "profile": "urban",
+        "max_object_width_m": 200.0,
+        "requested_grid_m": 2.0,
+        "grid_resolution_m": [
+          2.0,
+          2.0
+        ],
+        "crs": "EPSG:32611",
+        "worker_threads": 4,
+        "quality_codes": {
+          "0": "invalid",
+          "1": "candidate ground",
+          "2": "local plane",
+          "3": "limited support",
+          "4": "ambiguous relief or absent ground support",
+          "5": "bias-adjusted coarse DEM, review",
+          "6": "DEM disagreement, DSM retained"
+        },
+        "quality_pixels": [
+          0,
+          917419,
+          174827,
+          21,
+          0,
+          0,
+          0
+        ],
+        "limitation": "زمین از روی داده‌های ورودی تخمین زده شده و اندازه‌گیری مستقیم زمین نیست. زیر ساختمان‌های پهن، پوشش متراکم، لبهٔ فایل و زمین ناهموار ممکن است ارتفاع کم یا زیاد برآورد شود. اگر زمین در DSM دیده نشود، ارتفاع واقعی از این فایل به‌تنهایی قابل تعیین نیست.",
+        "quality_note": "Support codes are internal model diagnostics, not confidence or verified ground.",
+        "context_outside_aoi": true,
+        "anchor": null
+      },
+      "all": {
+        "reference_pixels": 4366890,
+        "estimated_pixels": 4366890,
+        "coverage": 1.0,
+        "ground_quality_pixels": {
+          "invalid": 0,
+          "candidate ground": 3668404,
+          "local plane": 698402,
+          "limited support": 84,
+          "ambiguous relief or absent ground support": 0,
+          "bias-adjusted coarse DEM, review": 0,
+          "DEM disagreement, DSM retained": 0
+        },
+        "bias_m": -0.07504905030024228,
+        "mae_m": 0.16735771894741588,
+        "rmse_m": 0.3182556611739058,
+        "decision": {
+          "below": 4366696,
+          "confirmed": 0,
+          "uncertain": 194,
+          "unsupported": 0,
+          "nodata": 0
+        },
+        "supported_fraction": 1.0
+      },
+      "tall": {
+        "reference_pixels": 20,
+        "estimated_pixels": 20,
+        "coverage": 1.0,
+        "ground_quality_pixels": {
+          "invalid": 0,
+          "candidate ground": 2,
+          "local plane": 18,
+          "limited support": 0,
+          "ambiguous relief or absent ground support": 0,
+          "bias-adjusted coarse DEM, review": 0,
+          "DEM disagreement, DSM retained": 0
+        },
+        "bias_m": -0.4848482131958008,
+        "mae_m": 0.4994050979614258,
+        "rmse_m": 0.6322454453107604,
+        "decision": {
+          "below": 0,
+          "confirmed": 0,
+          "uncertain": 20,
+          "unsupported": 0,
+          "nodata": 0
+        },
+        "supported_fraction": 1.0
+      },
+      "near_threshold": {
+        "reference_pixels": 101,
+        "estimated_pixels": 101,
+        "coverage": 1.0,
+        "ground_quality_pixels": {
+          "invalid": 0,
+          "candidate ground": 13,
+          "local plane": 88,
+          "limited support": 0,
+          "ambiguous relief or absent ground support": 0,
+          "bias-adjusted coarse DEM, review": 0,
+          "DEM disagreement, DSM retained": 0
+        },
+        "bias_m": -0.5751288007981706,
+        "mae_m": 0.6081766562886758,
+        "rmse_m": 0.8179415790270994,
+        "decision": {
+          "below": 31,
+          "confirmed": 0,
+          "uncertain": 70,
+          "unsupported": 0,
+          "nodata": 0
+        },
+        "supported_fraction": 1.0
+      },
+      "selected": {
+        "tp": 17,
+        "fp": 0,
+        "fn": 3,
+        "recall": 0.85,
+        "precision": 1.0
+      },
+      "confirmed": {
+        "tp": 0,
+        "fp": 0,
+        "fn": 20,
+        "recall": 0.0,
+        "precision": null
+      }
+    }
+  }
+}

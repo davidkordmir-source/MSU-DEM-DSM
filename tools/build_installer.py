@@ -4,9 +4,11 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +32,13 @@ def main():
         raise RuntimeError("MinGW-w64 and NSIS 3.11 or newer are required for installer builds")
     build = ROOT / "build/launcher"
     build.mkdir(parents=True, exist_ok=True)
+    version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("Windows installer requires a three-part numeric version")
+    (build / "msu_version.h").write_text(
+        f'#define MSU_VERSION "{version}"\n#define MSU_FILE_VERSION {version.replace(".", ",")},0\n',
+        encoding="ascii",
+    )
     flags = [f"-B{tool_bin}/"] if prefix else []
     if prefix:
         flags += [
@@ -48,6 +57,8 @@ def main():
             "-xc",
             "--preprocessor-arg",
             "-DRC_INVOKED",
+            "--preprocessor-arg",
+            f"-I{build}",
             "windows_launcher.rc",
             "-O",
             "coff",
@@ -108,8 +119,13 @@ def main():
     environment = os.environ.copy()
     if prefix:
         environment["NSISDIR"] = str(prefix / "usr/share/nsis")
-    subprocess.run([makensis, "-V2", "installer.nsi"], cwd=ROOT / "packaging", env=environment, check=True)
-    output = ROOT / "downloads/MSU-Terrain-Setup-0.5.0-x64.exe"
+    subprocess.run(
+        [makensis, "-V2", f"-DMSU_VERSION={version}", "installer.nsi"],
+        cwd=ROOT / "packaging",
+        env=environment,
+        check=True,
+    )
+    output = ROOT / f"downloads/MSU-Terrain-Setup-{version}-x64.exe"
     digest = hashlib.sha256(output.read_bytes()).hexdigest()
     output.with_suffix(".exe.sha256").write_text(f"{digest}  {output.name}\n")
     print(json.dumps({"installer": str(output), "bytes": output.stat().st_size, "sha256": digest}))

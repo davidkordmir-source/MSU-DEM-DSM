@@ -41,6 +41,12 @@ FILES = {
     "ground.png": "image/png",
     "ground.tif": "image/tiff",
     "ground_quality.tif": "image/tiff",
+    "decision.png": "image/png",
+    "decision.tif": "image/tiff",
+    "uncertainty.tif": "image/tiff",
+    "provenance.tif": "image/tiff",
+    "ground_error.tif": "image/tiff",
+    "validation.csv": "text/csv",
 }
 jobs: dict[str, dict] = {}
 lock = threading.RLock()
@@ -336,7 +342,7 @@ def _run(job_id: str, directory: Path, options: dict, demo: bool = False, source
         if own_output:
             shutil.rmtree(output, ignore_errors=True)
     finally:
-        for name in ("dem.tif", "dsm.tif"):
+        for name in ("dem.tif", "dsm.tif", "reference.csv"):
             (directory / name).unlink(missing_ok=True)
         shutil.rmtree(directory / "aoi", ignore_errors=True)
 
@@ -390,6 +396,8 @@ async def _save_upload(upload: UploadFile, path: Path, limit=None):
         while chunk := await upload.read(1024**2):
             size += len(chunk)
             if limit is not None and size > limit:
+                if path.name == "reference.csv":
+                    raise HTTPException(413, "حجم مرجع نباید از ۳۲ مگابایت بیشتر باشد.")
                 raise HTTPException(413, "حجم مجموع فایل‌های محدوده بیش از ۵۰ مگابایت است.")
             target.write(chunk)
     if size == 0:
@@ -425,17 +433,33 @@ async def create_job(
     dsm_unit: Annotated[str, Form()] = "m",
     resampling: Annotated[str, Form()] = "auto",
     same_datum: Annotated[bool, Form()] = False,
+    datum_confirmed: Annotated[bool, Form()] = False,
+    reference: Annotated[UploadFile | None, File()] = None,
+    reference_complete: Annotated[bool, Form()] = False,
+    review_margin: Annotated[float, Form()] = 2.0,
     ground_profile: Annotated[str, Form()] = "urban",
     max_object_width: Annotated[float, Form()] = 200.0,
     ground_grid: Annotated[float, Form()] = 2.0,
     aoi_files: Annotated[list[UploadFile] | None, File()] = None,
 ):
-    legacy = bool(dem or dem_token)
+    pair = bool(dem or dem_token)
+    if not math.isfinite(review_margin) or not 0.1 <= review_margin <= 100:
+        raise HTTPException(422, "حاشیهٔ بازبینی باید بین ۰٫۱ و ۱۰۰ متر باشد.")
+    if reference and not (reference.filename or "").lower().endswith(".csv"):
+        raise HTTPException(422, "فایل مرجع باید CSV باشد.")
+    if reference_complete and not reference:
+        raise HTTPException(422, "فهرست مرجع وارد نشده است.")
+    if datum_confirmed and (not pair or same_datum or dem_unit not in ("m", "ft", "us-ft")):
+        raise HTTPException(422, "در حالت کمکی یک DEM با واحد معتبر و تنها تأیید حالت کمکی لازم است.")
+    # The pre-0.6 API explicitly requested direct DEM subtraction with
+    # same_datum. The current UI requests a separately gated coarse anchor.
+    legacy = pair and not datum_confirmed
     options = (
         _options(threshold, inclusive, dem_unit, dsm_unit, resampling, same_datum)
         if legacy
         else _dsm_options(threshold, inclusive, dsm_unit, ground_profile, max_object_width, ground_grid)
     )
+    options["review_margin"] = review_margin
     destination = None
     if output_token:
         _require_desktop(request)
@@ -443,8 +467,8 @@ async def create_job(
         if destination is None or not destination.is_dir():
             raise HTTPException(422, "پوشهٔ خروجی در دسترس نیست؛ دوباره انتخاب کنید.")
     inputs = []
-    kinds = ("dem", "dsm") if legacy else ("dsm",)
-    pairs = ((dem, dem_token), (dsm, dsm_token)) if legacy else ((dsm, dsm_token),)
+    kinds = ("dem", "dsm") if pair else ("dsm",)
+    pairs = ((dem, dem_token), (dsm, dsm_token)) if pair else ((dsm, dsm_token),)
     for upload, token in pairs:
         if bool(upload) == bool(token):
             raise HTTPException(422, "یک فایل DSM انتخاب کنید.")
@@ -455,7 +479,7 @@ async def create_job(
     )
     if any(Path(name).suffix.lower() not in (".tif", ".tiff") for name in names):
         raise HTTPException(422, "فقط فایل GeoTIFF با پسوند tif یا tiff قابل استفاده است.")
-    options["filenames" if legacy else "filename"] = names if legacy else names[0]
+    options["filenames" if legacy else "filename"] = names if legacy else names[-1]
     job_id, directory = _reserve()
     try:
         sources = []
@@ -466,10 +490,20 @@ async def create_job(
                 target = directory / f"{kind}.tif"
                 await _save_upload(item, target)
                 sources.append(target)
+        if reference:
+            from app.validation import MAX_REFERENCE_BYTES
+
+            await _save_upload(reference, directory / "reference.csv", limit=MAX_REFERENCE_BYTES)
+            options.update(reference_path=directory / "reference.csv", reference_complete=reference_complete)
         if aoi_files:
             await _save_aoi(aoi_files, directory / "aoi")
             options["aoi_directory"] = directory / "aoi"
         _update(job_id, status="queued", message="در صف پردازش", input_paths=[str(p) for p in sources])
+        if datum_confirmed:
+            options.update(
+                dem_path=sources[0], dem_filename=names[0], dem_unit=dem_unit, datum_confirmed=True
+            )
+            sources = sources[1:]
         request.app.state.executor.submit(
             _run, job_id, directory, options, sources=tuple(sources), destination=destination
         )
@@ -479,7 +513,7 @@ async def create_job(
             jobs.pop(job_id, None)
         raise
     finally:
-        for upload in (dem, dsm):
+        for upload in (dem, dsm, reference):
             if upload:
                 await upload.close()
         for upload in aoi_files or []:
@@ -488,9 +522,11 @@ async def create_job(
 
 
 @app.post("/api/demo", status_code=202)
-def run_demo(request: Request, threshold: float = 30, inclusive: bool = False):
+def run_demo(request: Request, threshold: float = 30, inclusive: bool = False, review_margin: float = 2):
+    if not math.isfinite(review_margin) or not 0.1 <= review_margin <= 100:
+        raise HTTPException(422, "حاشیهٔ بازبینی باید بین ۰٫۱ و ۱۰۰ متر باشد.")
     options = _dsm_options(threshold, inclusive, "m")
-    options["filename"] = "demo_dsm.tif"
+    options.update(filename="demo_dsm.tif", review_margin=review_margin)
     job_id, directory = _reserve()
     _update(job_id, status="queued", message="در صف پردازش")
     request.app.state.executor.submit(_run, job_id, directory, options, True)

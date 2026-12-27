@@ -39,6 +39,19 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as p:
     surface = np.full((60, 60), -100.0)
     surface[10:30, 10:30] = -50
     write_raster(root / "dsm_05m.tif", surface, 0.5)
+    # Three roofs on negative terrain, including borderline and exact threshold cases.
+    urban = np.full((960, 960), -100.0)
+    with (root / "reference.csv").open("w", encoding="utf-8") as inventory:
+        inventory.write("id,wkt,height_m,crs\n")
+        for x, height in [(240, 45), (400, 31), (560, 30)]:
+            urban[320:400, x : x + 80] += height
+            left, right = 500000 + x // 2, 500040 + x // 2
+            inventory.write(
+                f'{x},"POLYGON (({left} 4099800,{right} 4099800,{right} 4099840,'
+                f'{left} 4099840,{left} 4099800))",{height},EPSG:32639\n'
+            )
+    write_raster(root / "urban.tif", urban, 0.5)
+    write_raster(root / "anchor.tif", np.full((16, 16), -99.0), 30)
     with shapefile.Writer(str(root / "boundary")) as writer:
         writer.field("id", "N")
         writer.poly(
@@ -169,6 +182,79 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as p:
     page.locator("#analyze-button").click()
     expect(page.locator("#processing-overlay")).to_be_hidden(timeout=30000)
     expect(page.locator("#stat-pixels")).to_have_text("۱۰۰")
+    page.locator("#aoi-remove").click()
+    page.locator("#dsm-file").set_input_files(root / "urban.tif")
+    page.locator("#dem-options > summary").click()
+    page.locator("#dem-file").set_input_files(root / "anchor.tif")
+    expect(page.locator('[data-input-layer="dem"]')).to_be_enabled(timeout=30000)
+    expect(page.locator("#viewer-status")).to_contain_text("anchor.tif")
+    expect(page.locator("#compare")).to_be_disabled()
+    page.locator("#analyze-button").click()
+    expect(page.locator("#error-message")).to_contain_text("هم‌مکانی")
+    page.locator("#datum-confirmed").check()
+    page.locator("#dem-unit").select_option("ft")
+    expect(page.locator("#datum-confirmed")).not_to_be_checked()
+    page.locator("#dem-unit").select_option("m")
+    page.locator("#datum-confirmed").check()
+    page.locator("#review-margin").fill("2.5")
+    page.locator("#reference-options > summary").click()
+    with page.expect_download() as template_download:
+        page.locator(".template").click()
+    assert template_download.value.path().read_text().startswith("id,wkt,height_m,crs")
+    page.locator("#reference-file").set_input_files(root / "reference.csv")
+    page.locator("#reference-complete").check()
+    page.locator("#analyze-button").click()
+    expect(page.locator("#processing-overlay")).to_be_hidden(timeout=60000)
+    expect(page.locator("#error-message")).to_be_hidden()
+    expect(page.locator("#validation-results")).to_be_visible()
+    expect(page.locator("#object-metrics tr")).to_have_count(2)
+    expect(page.locator("#alignment-info")).to_contain_text("کمک DEM")
+    expect(page.locator("#review-panel")).to_be_visible()
+    expect(page.locator("#review-unsupported")).to_contain_text("پشتیبانی ناکافی")
+    expect(page.locator("#attribute-rows tr").first.locator("td")).to_have_count(11)
+    expect(page.locator("#attribute-rows tr").first.locator("td").nth(2)).to_have_text("۶٬۴۰۰")
+    expect(page.locator("#attribute-rows tr").last.locator("td").nth(3)).to_have_text("۶٬۴۰۰")
+    page.locator("#open-review").click()
+    expect(page.locator("#comparison-labels")).to_be_visible()
+    expect(page.locator("#comparison-layer")).to_have_text("بازبینی")
+    expect(page.locator("#decision-legend")).to_be_visible()
+    expect(page.locator("#mask-toggle")).to_be_hidden()
+    page.locator("#zoom-in").click()
+    page.locator('[data-layer="height"]').click()
+    expect(page.locator("#comparison-layer")).to_have_text("ارتفاع نسبی")
+    page.locator("#show-review").check()
+    expect(page.locator("#show-mask")).not_to_be_checked()
+    expect(page.locator("#decision-legend")).to_be_visible()
+    page.locator("#reset-view").click()
+    page.screenshot(path=str(ARTIFACTS / "desktop-review.png"), full_page=True)
+    page.locator("#compare").click()
+    expect(page.locator("#comparison-labels")).to_be_hidden()
+    with page.expect_download() as ref_download:
+        page.locator("#download-validation").click()
+    assert len(ref_download.value.path().read_text(encoding="utf-8-sig").splitlines()) == 4
+    with page.expect_download() as assisted_download:
+        page.locator("#download-all").click()
+    with ZipFile(assisted_download.value.path()) as archive:
+        assert {"validation.csv", "decision.tif", "provenance.tif", "uncertainty.tif"} <= set(
+            archive.namelist()
+        )
+        report = json.loads(archive.read("report.json"))
+        assert report["comparison"] == ">"
+        assert report["selected_pixels"] == 12800
+        assert report["ground_estimation"]["anchor"]["status"] == "active"
+        assert report["decision"]["review_margin_m"] == 2.5
+        assert report["decision"]["uncertain_pixels"] >= 12800
+        assert report["validation"]["matched_count"] == 2
+        assert report["validation"]["precision"] == report["validation"]["recall"] == 1
+        assert report["validation"]["mae_m"] < 0.01
+        with rasterio.MemoryFile(archive.read("decision.tif")) as memory, memory.open() as decisions:
+            assert decisions.shape == urban.shape
+            assert list(decisions.read(1)[360, [280, 440, 600]]) == [1, 2, 2]
+    page.locator("#dem-remove").click()
+    expect(page.locator("#datum-confirmed")).not_to_be_checked()
+    page.locator("#reference-remove").click()
+    expect(page.locator("#reference-complete")).not_to_be_checked()
+    expect(page.locator("#stale-notice")).to_be_visible()
     for width in (390, 768, 1024, 1440):
         page.set_viewport_size({"width": width, "height": 900})
         page.wait_for_timeout(150)
@@ -191,7 +277,9 @@ with tempfile.TemporaryDirectory() as directory, sync_playwright() as p:
                     "AOI crop and downloaded pixel values",
                     "downloads",
                     "refresh",
-                    "validation",
+                    "datum gate and assisted mode (0.5 m DSM / 30 m DEM)",
+                    "linked comparison, review overlay and diagnostic rasters",
+                    "independent reference CSV and object-level metrics",
                     "map controls",
                     "4 viewport widths",
                 ],

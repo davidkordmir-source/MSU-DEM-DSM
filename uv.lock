@@ -261,7 +261,7 @@ wheels = [
 
 [[package]]
 name = "msu-dem-dsm"
-version = "0.5.0"
+version = "0.6.0"
 source = { virtual = "." }
 dependencies = [
     { name = "fastapi" },

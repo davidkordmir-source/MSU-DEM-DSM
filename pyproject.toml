@@ -1,6 +1,6 @@
 [project]
 name = "msu-dem-dsm"
-version = "0.5.0"
+version = "0.6.0"
 description = "Estimate local ground from one DSM and extract attributed above-ground features offline."
 requires-python = ">=3.11"
 dependencies = [

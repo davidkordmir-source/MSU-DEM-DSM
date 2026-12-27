@@ -9,7 +9,8 @@ export class RasterViewer {
     this.textures = {};
     this.inputAspects = {};
     this.layer = 'height';
-    this.overlay = true;
+    this.overlay = 'mask';
+    this.compare = false;
     this.frame = null;
     this.gl = canvas.getContext('webgl', { alpha: false, antialias: false, powerPreference: 'high-performance' });
     if (this.gl) {
@@ -100,7 +101,7 @@ export class RasterViewer {
           vec4 base = texture2D(u_image, uv);
           vec4 mask = texture2D(u_mask, uv);
           vec3 color = mix(background, base.rgb, base.a);
-          color = mix(color, mask.rgb, mask.a * u_overlay * .45);
+          color = mix(color, mask.rgb, mask.a * u_overlay);
           vec4 aoi = texture2D(u_aoi, uv);
           color = mix(color, aoi.rgb, aoi.a);
           gl_FragColor = vec4(color, 1.);
@@ -127,7 +128,7 @@ export class RasterViewer {
     if (this.textures[name]) gl.deleteTexture(this.textures[name]);
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
-    const filter = ['mask', 'aoi'].includes(name) ? gl.NEAREST : gl.LINEAR;
+    const filter = ['mask', 'decision', 'aoi'].includes(name) ? gl.NEAREST : gl.LINEAR;
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -136,8 +137,8 @@ export class RasterViewer {
     this.textures[name] = texture;
   }
 
-  async load(baseUrl, ground = false) {
-    const entries = await Promise.all(['height', 'surface', 'mask', 'aoi', ...(ground ? ['ground'] : [])].map(name => new Promise((resolve, reject) => {
+  async load(baseUrl, ground, review) {
+    const entries = await Promise.all(['height', 'surface', 'mask', 'aoi', ...(ground ? ['ground'] : []), ...(review ? ['decision'] : [])].map(name => new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => resolve([name, img]);
       img.onerror = () => reject(new Error('پیش‌نمایش دریافت نشد؛ خروجی‌ها همچنان قابل دریافت هستند.'));
@@ -169,7 +170,8 @@ export class RasterViewer {
     if (point) {
       const rect = this.canvas.getBoundingClientRect();
       this.pan = this.pan.map((pan, axis) => {
-        const coordinate = point[axis] - (axis === 0 ? rect.width : rect.height) / 2;
+        const extent = axis === 0 && this.compare ? rect.width / 2 : axis === 0 ? rect.width : rect.height;
+        const coordinate = point[axis] % extent - extent / 2;
         return coordinate - (coordinate - pan) * next / this.zoom;
       });
     }
@@ -178,7 +180,11 @@ export class RasterViewer {
   }
 
   setLayer(layer) { this.layer = layer; this.draw(); }
-  setOverlay(show) { this.overlay = show; this.draw(); }
+  setOverlay(layer) { this.overlay = layer; this.draw(); }
+  setComparison(enabled) {
+    this.compare = enabled;
+    this.draw();
+  }
   draw() {
     if (this.frame !== null) return;
     this.frame = requestAnimationFrame(() => { this.frame = null; this.render(); });
@@ -196,26 +202,41 @@ export class RasterViewer {
       this.canvas.width = width;
       this.canvas.height = height;
     }
-    const input = this.layer.startsWith('input_');
-    const imageWidth = image.height * (this.inputAspects[this.layer] || image.width / image.height);
+    // Draw the same raster extent and all pan/zoom updates in both panes.
+    // Only the processed (cropped, aligned) surface is a valid comparison.
+    const panes = this.compare ? ['surface', this.layer] : [this.layer];
+    panes.forEach((layer, i) => {
+      const x0 = Math.round(i * width / panes.length);
+      const x1 = Math.round((i + 1) * width / panes.length);
+      this.drawPane(layer, i === panes.length - 1, x0, x1 - x0, height, ratio);
+    });
+  }
+
+  drawPane(layer, showOverlay, x0, width, height, ratio) {
+    const rect = { width: width / ratio, height: height / ratio };
+    const image = this.images[layer];
+    const input = layer.startsWith('input_');
+    const imageWidth = image.height * (this.inputAspects[layer] || image.width / image.height);
     const scale = Math.min(rect.width / imageWidth, rect.height / image.height) * .88 * this.zoom;
     const size = [imageWidth * scale, image.height * scale];
     const center = [rect.width / 2 + this.pan[0], rect.height / 2 + this.pan[1]];
-    const overlay = !input && this.overlay && this.layer !== 'mask';
+    const categorical = layer === 'mask' || layer === 'decision';
+    const overlay = showOverlay && !input && !categorical && this.overlay;
+    const alpha = !overlay ? 0 : overlay === 'decision' ? .84 : .45;
     if (this.gl) {
       const gl = this.gl;
       if (gl.isContextLost()) return;
-      gl.viewport(0, 0, width, height);
+      gl.viewport(x0, 0, width, height);
       gl.useProgram(this.program);
       gl.uniform2f(this.uniforms.viewport, rect.width, rect.height);
       gl.uniform2f(this.uniforms.center, ...center);
       gl.uniform2f(this.uniforms.size, ...size);
-      gl.uniform1f(this.uniforms.overlay, overlay ? 1 : 0);
+      gl.uniform1f(this.uniforms.overlay, alpha);
       gl.activeTexture(gl.TEXTURE0);
-      gl.bindTexture(gl.TEXTURE_2D, this.textures[this.layer]);
+      gl.bindTexture(gl.TEXTURE_2D, this.textures[layer]);
       gl.uniform1i(this.uniforms.image, 0);
       gl.activeTexture(gl.TEXTURE1);
-      gl.bindTexture(gl.TEXTURE_2D, input ? this.textures.empty : this.textures.mask);
+      gl.bindTexture(gl.TEXTURE_2D, overlay ? this.textures[overlay] : this.textures.empty);
       gl.uniform1i(this.uniforms.mask, 1);
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, input ? this.textures.empty : this.textures.aoi);
@@ -223,20 +244,25 @@ export class RasterViewer {
       gl.drawArrays(gl.TRIANGLES, 0, 6);
     } else {
       const ctx = this.ctx;
-      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ctx.save();
+      ctx.setTransform(ratio, 0, 0, ratio, x0, 0);
+      ctx.beginPath();
+      ctx.rect(0, 0, rect.width, rect.height);
+      ctx.clip();
       ctx.fillStyle = '#122b35';
       ctx.fillRect(0, 0, rect.width, rect.height);
-      ctx.imageSmoothingEnabled = this.layer !== 'mask';
+      ctx.imageSmoothingEnabled = !categorical;
       const args = [center[0] - size[0] / 2, center[1] - size[1] / 2, ...size];
       ctx.drawImage(image, ...args);
       if (overlay) {
         ctx.imageSmoothingEnabled = false;
-        ctx.globalAlpha = .45;
-        ctx.drawImage(this.images.mask, ...args);
+        ctx.globalAlpha = alpha;
+        ctx.drawImage(this.images[overlay], ...args);
         ctx.globalAlpha = 1;
       }
       ctx.imageSmoothingEnabled = false;
       if (!input && this.images.aoi) ctx.drawImage(this.images.aoi, ...args);
+      ctx.restore();
     }
   }
 }

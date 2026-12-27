@@ -80,11 +80,16 @@ def main():
     shutil.copytree(ROOT / "app", bundle / "app", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
     for filename in ("run_offline.py", "Start-MSU-Terrain.cmd", "README.md"):
         shutil.copy2(ROOT / filename, bundle / filename)
+    validation_guide = ROOT / "docs/validation.md"
+    if validation_guide.is_file():
+        (bundle / "docs").mkdir()
+        shutil.copy2(validation_guide, bundle / "docs/validation.md")
     launcher_exe = ROOT / "build/launcher/MSU-Terrain.exe"
     if launcher_exe.exists():
         shutil.copy2(launcher_exe, bundle / launcher_exe.name)
     shutil.copy2(ROOT / "packaging/windows-lock.json", bundle / "DEPENDENCIES.json")
     shutil.copy2(ROOT / "tools/offline_smoke.py", bundle / "offline_smoke.py")
+    shutil.copy2(ROOT / "packaging/verify_payload.py", bundle / "verify_payload.py")
     # CMD uses Windows line endings regardless of the build machine.
     launcher = bundle / "Start-MSU-Terrain.cmd"
     launcher.write_bytes(launcher.read_text().replace("\r\n", "\n").replace("\n", "\r\n").encode("utf-8"))
@@ -98,13 +103,18 @@ def main():
         "A local browser (Edge, Chrome or Firefox) is required.\n"
         "Click DSM in the desktop edition to read TIF/BigTIFF directly from disk.\n"
         "There is no fixed raster file-size or pixel-count cap. Available disk/RAM still apply.\n"
-        "Ground is ESTIMATED from the DSM; inspect ground.tif and the report.\n"
-        "Output: attributed Shapefile (features.zip), height rasters and ground diagnostics.\n"
+        "Ground is ESTIMATED from the DSM, optionally assisted by a coarse DEM.\n"
+        "Inspect ground.tif, review flags and report.json before using heights.\n"
+        "Outputs include an attributed Shapefile (features.zip) and DSM-grid rasters.\n"
         "Optional area: one ZIP containing SHP+SHX+DBF+PRJ, or select those files together.\n"
         "Installed results: %LOCALAPPDATA%\\MSU Terrain\\results; portable results: .data.\n"
         "Uninstall preserves your original inputs, downloaded outputs and application data.\n"
         "All runtimes, GDAL/PROJ data, dependencies, scripts and fonts are bundled.\n"
-        "See README.md for the Persian user guide.\n",
+        "To check installed file integrity, run runtime\\python.exe -I -B verify_payload.py\n"
+        "See README.md for the Persian user guide.\n"
+        + (
+            "See docs/validation.md for independent reference checks.\n" if validation_guide.is_file() else ""
+        ),
         encoding="utf-8",
     )
     checksums = {

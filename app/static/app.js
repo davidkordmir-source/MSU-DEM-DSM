@@ -2,7 +2,8 @@ import { RasterViewer } from './viewer.js';
 
 const $ = id => document.getElementById(id);
 const number = (value, digits = 1) => value == null ? '—' : new Intl.NumberFormat('fa-IR', { maximumFractionDigits: digits }).format(value);
-const files = { dsm: null };
+const files = { dsm: null, dem: null };
+let reference = null;
 let aoiFiles = [];
 let busy = false;
 let completed = false;
@@ -10,12 +11,14 @@ let desktopSession = null;
 let outputFolder = null;
 let activeInput = null;
 let lastResult = null;
-const inputPreviews = { dsm: null };
+const inputPreviews = { dsm: null, dem: null };
 const viewer = new RasterViewer($('map-canvas'), $('renderer-status'));
 
 function showError(message) {
   $('error-message').textContent = message;
   $('error-message').hidden = false;
+  if ($('error-message').getBoundingClientRect().bottom > window.innerHeight ||
+      $('error-message').getBoundingClientRect().top < 0) $('error-message').scrollIntoView({ block: 'center' });
 }
 
 function markStale() {
@@ -25,14 +28,23 @@ function markStale() {
 function setFile(kind, file) {
   if (busy) return;
   if (file && !/\.tiff?$/i.test(file.name)) {
+    setFile(kind, null);
     showError('فایل باید GeoTIFF با پسوند tif یا tiff باشد.');
     return;
   }
   if (file && !file.size) {
+    setFile(kind, null);
     showError('فایل انتخاب‌شده خالی است.');
     return;
   }
   files[kind] = file;
+  resetDatum();
+  if (kind === 'dsm') $('reference-complete').checked = false;
+  if (kind === 'dem') {
+    $('dem-badge').textContent = file ? 'انتخاب شد' : 'اختیاری';
+    $('dem-confirm').hidden = !file;
+    document.querySelector('[data-input-layer="dem"]').hidden = !file;
+  }
   inputPreviews[kind] = null;
   document.querySelector('[data-input-layer="' + kind + '"]').disabled = true;
   if (file) {
@@ -42,16 +54,23 @@ function setFile(kind, file) {
     file.ready.then(token => requestInputPreview(kind, file, token)).catch(error => {
       if (files[kind] === file && activeInput === kind) $('input-preview-status').textContent = error.message;
     });
-  } else if (viewer.layer === 'input_' + kind) {
+  } else if (viewer.layer === 'input_' + kind || activeInput === kind) {
+    const other = kind === 'dem' ? 'dsm' : 'dem';
     if (lastResult) activateResult('height');
+    else if (inputPreviews[other]) activateInput(other);
     else {
+      activeInput = files[other] ? other : null;
+      $('viewer-status').textContent = 'آمادهٔ دریافت DSM';
+      $('map-resolution').textContent = 'پیش‌نمایش نقشهٔ ارتفاعی';
+      $('grid-info').textContent = 'شبکهٔ مرجع DSM';
+      document.querySelectorAll('[data-input-layer]').forEach(button => button.classList.remove('active'));
       viewer.canvas.hidden = true;
       $('empty-state').hidden = false;
       $('map-controls').hidden = true;
       $('input-preview-status').textContent = '';
     }
   }
-  $(`${kind}-name`).textContent = file?.name || 'فایل سطح را انتخاب کنید';
+  $(`${kind}-name`).textContent = file?.name || (kind === 'dem' ? 'انتخاب مدل زمین' : 'فایل سطح را انتخاب کنید');
   $(`${kind}-name`).dir = file ? 'auto' : 'rtl';
   $(`${kind}-size`).textContent = file ? `${number(file.size / 1024 ** 2, 2)} مگابایت · ${file.localToken ? 'خواندن مستقیم از دیسک' : 'آمادهٔ پردازش'}` : 'یا فایل را اینجا رها کنید';
   $(`${kind}-zone`).classList.toggle('has-file', !!file);
@@ -99,36 +118,65 @@ function activateInput(kind) {
   viewer.reset();
   $('empty-state').hidden = true;
   $('map-controls').hidden = false;
-  $('mask-toggle').hidden = true;
+  syncDisplay();
   $('aoi-legend').hidden = true;
   $('demo-badge').hidden = true;
   $('viewer-status').textContent = 'ورودی ' + kind.toUpperCase() + ' · ' + files[kind].name;
   $('map-resolution').textContent = number(info.width, 0) + ' × ' + number(info.height, 0) + ' پیکسل';
   $('grid-info').textContent = info.crs;
-  $('input-preview-status').textContent = info.note + (info.valid_samples ? '' : ' نمونهٔ معتبر در نمای سریع پیدا نشد.');
+  $('input-preview-status').textContent = 'اندازهٔ پیکسل در واحد CRS · ' + info.resolution.map(x => number(x, 8)).join(' × ') + ' · ' + info.note + (info.valid_samples ? '' : ' نمونهٔ معتبر در نمای سریع پیدا نشد.');
   document.querySelectorAll('[data-layer]').forEach(button => button.classList.remove('active'));
   document.querySelectorAll('[data-input-layer]').forEach(button => button.classList.toggle('active', button.dataset.inputLayer === kind));
 }
 
 function activateResult(layer) {
   activeInput = null;
+  if (viewer.layer.startsWith('input_')) viewer.reset();
   viewer.setLayer(layer);
-  viewer.reset();
-  $('mask-toggle').hidden = layer === 'mask';
-  $('input-preview-status').textContent = '';
+  syncDisplay();
+  $('input-preview-status').textContent = layer === 'decision' || viewer.overlay === 'decision'
+    ? 'موارد کهربایی را در هر دو سوی آستانه بررسی کنید. جزئیات باریک ممکن است در پیش‌نمایش کوچک‌شده دیده نشوند.'
+    : '';
   document.querySelectorAll('[data-input-layer]').forEach(button => button.classList.remove('active'));
   document.querySelectorAll('[data-layer]').forEach(button => button.classList.toggle('active', button.dataset.layer === layer));
   if (lastResult) {
     const result = lastResult.result;
     $('grid-info').textContent = result.grid.crs;
     $('map-resolution').textContent = number(result.grid.width, 0) + ' × ' + number(result.grid.height, 0) + ' پیکسل · نتیجهٔ استخراج';
-    $('viewer-status').textContent = layer === 'ground' ? 'زمین تخمینی · ارتفاع مطلق بر حسب متر' : 'ارتفاع از زمین ' + result.comparison + ' ' + number(result.threshold_m) + ' متر';
+    const condition = (result.comparison === '>=' ? 'دست‌کم ' : 'بیش از ') + number(result.threshold_m, 6) + ' متر';
+    $('viewer-status').textContent = ({
+      ground: 'زمین تخمینی · ارتفاع مطلق بر حسب متر',
+      decision: 'بازبینی · ' + condition,
+      surface: 'مدل سطح · شبکهٔ DSM',
+    })[layer] || 'ارتفاع از زمین · ' + condition;
     $('aoi-legend').hidden = !result.aoi;
     $('demo-badge').hidden = !lastResult.demo;
   }
 }
 
-for (const kind of ['dsm']) {
+function syncDisplay() {
+  const input = viewer.layer.startsWith('input_');
+  const categorical = viewer.layer === 'mask' || viewer.layer === 'decision';
+  const review = Boolean(lastResult?.result.decision);
+  const overlay = input || categorical ? null : (review && $('show-review').checked ? 'decision' : $('show-mask').checked ? 'mask' : null);
+  viewer.setOverlay(overlay);
+  $('compare').disabled = input || !lastResult;
+  if (input) viewer.setComparison(false);
+  $('comparison-labels').hidden = !viewer.compare;
+  $('compare').setAttribute('aria-pressed', String(viewer.compare));
+  $('comparison-layer').textContent = document.querySelector('[data-layer="' + viewer.layer + '"]')?.textContent || '';
+  $('mask-toggle').hidden = input || categorical;
+  $('review-toggle').hidden = !review;
+  $('mask-legend').hidden = viewer.layer !== 'mask';
+  $('decision-legend').hidden = viewer.layer !== 'decision' && overlay !== 'decision';
+  $('height-legend').hidden = categorical || overlay === 'decision';
+}
+
+function resetDatum() {
+  $('datum-confirmed').checked = false;
+}
+
+for (const kind of ['dsm', 'dem']) {
   const zone = $(`${kind}-zone`);
   zone.addEventListener('click', async event => {
     if (!desktopSession || busy) return;
@@ -138,16 +186,58 @@ for (const kind of ['dsm']) {
       if (result.file) setFile(kind, result.file);
     } catch (error) { showError(error.message); }
   });
-  $(`${kind}-file`).addEventListener('change', event => setFile(kind, event.target.files[0]));
+  $(`${kind}-file`).addEventListener('change', event => { if (event.target.files.length) setFile(kind, event.target.files[0]); });
   $(`${kind}-remove`).addEventListener('click', () => setFile(kind, null));
   zone.addEventListener('dragover', event => { event.preventDefault(); if (!busy) zone.classList.add('dragover'); });
   zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
   zone.addEventListener('drop', event => {
     event.preventDefault();
     zone.classList.remove('dragover');
+    if (event.dataTransfer.files.length !== 1) return showError('فقط یک فایل ارتفاعی را در این کادر رها کنید.');
     setFile(kind, event.dataTransfer.files[0]);
   });
 }
+
+function setReference(file) {
+  if (busy) return;
+  if (file?.size > 32 * 1024 ** 2) {
+    setReference(null);
+    return showError('حجم فایل مرجع باید حداکثر ۳۲ مگابایت باشد.');
+  }
+  if (file && (!/\.csv$/i.test(file.name) || !file.size)) {
+    setReference(null);
+    showError('دادهٔ مرجع باید یک فایل CSV غیرخالی باشد.');
+    return;
+  }
+  reference = file;
+  $('reference-name').textContent = file?.name || 'انتخاب دادهٔ مرجع';
+  $('reference-name').dir = file ? 'auto' : 'rtl';
+  $('reference-size').textContent = file ? number(file.size / 1024, 2) + ' کیلوبایت' : 'یا فایل CSV را اینجا رها کنید';
+  $('reference-badge').textContent = file ? 'انتخاب شد' : 'اختیاری';
+  $('reference-remove').hidden = !file;
+  $('inventory-check').hidden = !file;
+  $('reference-complete').checked = false;
+  $('reference-zone').classList.toggle('has-file', !!file);
+  if (!file) $('reference-file').value = '';
+  $('error-message').hidden = true;
+  markStale();
+}
+
+$('reference-file').addEventListener('change', event => {
+  if (event.target.files.length) setReference(event.target.files[0]);
+});
+$('reference-remove').addEventListener('click', () => setReference(null));
+$('reference-zone').addEventListener('dragover', event => {
+  event.preventDefault();
+  if (!busy) $('reference-zone').classList.add('dragover');
+});
+$('reference-zone').addEventListener('dragleave', () => $('reference-zone').classList.remove('dragover'));
+$('reference-zone').addEventListener('drop', event => {
+  event.preventDefault();
+  $('reference-zone').classList.remove('dragover');
+  if (event.dataTransfer.files.length !== 1) return showError('یک فایل مرجع انتخاب کنید.');
+  setReference(event.dataTransfer.files[0]);
+});
 
 function setAoi(inputFiles) {
   if (busy) return;
@@ -163,6 +253,7 @@ function setAoi(inputFiles) {
     showError('ZIP محدوده را به‌تنهایی انتخاب کنید.'); return;
   }
   aoiFiles = selected;
+  $('reference-complete').checked = false;
   $('aoi-name').textContent = selected.length ? (selected.find(file => /\.(shp|zip)$/i.test(file.name)) || selected[0]).name : 'انتخاب مرز محدوده';
   $('aoi-name').dir = selected.length ? 'auto' : 'rtl';
   $('aoi-size').textContent = selected.length ? `${number(selected.length, 0)} فایل · ${number(selected.reduce((sum, file) => sum + file.size, 0) / 1024 ** 2, 2)} مگابایت` : 'ZIP یا اجزای شیپ‌فایل · حداکثر ۵۰ مگابایت';
@@ -203,7 +294,13 @@ $('threshold').addEventListener('input', event => {
 });
 $('decrease').addEventListener('click', () => syncThreshold(Number($('threshold').value) - 1));
 $('increase').addEventListener('click', () => syncThreshold(Number($('threshold').value) + 1));
-for (const id of ['inclusive', 'dsm-unit', 'ground-profile', 'max-object-width', 'ground-grid']) $(id).addEventListener('change', markStale);
+for (const id of ['dsm-unit', 'dem-unit']) $(id).addEventListener('change', resetDatum);
+for (const id of ['threshold', 'threshold-range', 'inclusive', 'increase', 'decrease']) {
+  $(id).addEventListener(['increase', 'decrease'].includes(id) ? 'click' : 'input', () => { $('reference-complete').checked = false; });
+}
+for (const id of ['inclusive', 'dsm-unit', 'dem-unit', 'datum-confirmed', 'review-margin', 'reference-complete', 'ground-profile', 'max-object-width', 'ground-grid']) {
+  $(id).addEventListener('input', markStale);
+}
 
 function setBusy(value) {
   busy = value;
@@ -277,22 +374,39 @@ async function run(demo = false) {
     $('dsm-file').focus();
     return;
   }
+  if (!$('review-margin').reportValidity()) return;
+  if (!demo && files.dem && !$('datum-confirmed').checked) {
+    $('dem-options').open = true;
+    showError('برای استفاده از DEM، هم‌مکانی و مبنای ارتفاعی فایل‌ها را تأیید کنید یا DEM را حذف کنید.');
+    $('datum-confirmed').focus();
+    return;
+  }
   setBusy(true);
   updateProgress(0, demo ? 'آماده‌سازی منطقهٔ نمونه' : 'ارسال فایل‌های ارتفاعی');
-  if (window.innerWidth < 681) $('viewer-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  if ($('viewer-card').getBoundingClientRect().top < -100 || window.innerWidth < 681) $('viewer-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
   try {
     let result;
     if (demo) {
-      result = await responseJSON(await fetch(`/api/demo?threshold=${encodeURIComponent(threshold)}&inclusive=${$('inclusive').checked}`, { method: 'POST' }));
+      result = await responseJSON(await fetch(`/api/demo?threshold=${encodeURIComponent(threshold)}&inclusive=${$('inclusive').checked}&review_margin=${encodeURIComponent($('review-margin').value)}`, { method: 'POST' }));
     } else {
-      await files.dsm.ready;
       const form = new FormData();
-      for (const kind of ['dsm']) {
+      for (const kind of ['dsm', 'dem']) {
+        if (!files[kind]) continue;
+        await files[kind].ready;
         if (files[kind].localToken || files[kind].inputToken) form.append(`${kind}_token`, files[kind].localToken || files[kind].inputToken);
         else form.append(kind, files[kind]);
       }
       form.append('threshold', threshold);
       form.append('inclusive', $('inclusive').checked);
+      form.append('review_margin', $('review-margin').value);
+      if (files.dem) {
+        form.append('dem_unit', $('dem-unit').value);
+        form.append('datum_confirmed', $('datum-confirmed').checked);
+      }
+      if (reference) {
+        form.append('reference', reference);
+        form.append('reference_complete', $('reference-complete').checked);
+      }
       form.append('dsm_unit', $('dsm-unit').value);
       form.append('ground_profile', $('ground-profile').value);
       form.append('max_object_width', $('max-object-width').value);
@@ -318,25 +432,106 @@ $('empty-demo').addEventListener('click', () => run(true));
 
 const methodNames = { none: 'بدون بازنمونه‌برداری', bilinear: 'درون‌یابی دوخطی', average: 'میانگین‌گیری', nearest: 'نزدیک‌ترین همسایه' };
 const horizontalUnit = unit => ({ metre: 'متر', meter: 'متر', degree: 'درجه', foot: 'فوت', 'US survey foot': 'فوت پیمایشی' })[unit] || unit;
-function resolutionLabel(input) { return `${input.resolution.map(x => number(x, 5)).join(' × ')} ${horizontalUnit(input.horizontal_unit)}`; }
+function resolutionLabel(input) { return `${input.resolution.map(x => number(x, 8)).join(' × ')} ${horizontalUnit(input.horizontal_unit)}`; }
+
+function setDetails(id, entries) {
+  $(id).replaceChildren(...entries.flatMap(([label, value]) => {
+    const dt = document.createElement('dt'), dd = document.createElement('dd');
+    dt.textContent = label;
+    dd.dir = 'auto';
+    dd.textContent = value;
+    return [dt, dd];
+  }));
+}
+
+function showDecisions(result) {
+  const review = result.decision;
+  const anchor = result.ground_estimation?.anchor;
+  $('review-panel').hidden = !review;
+  $('open-review').disabled = true;
+  for (const id of ['decision', 'provenance', 'uncertainty']) $('download-' + id).hidden = !review;
+  if (!review) return;
+  for (const code of ['confirmed', 'uncertain', 'unsupported', 'below']) {
+    $('count-' + code).textContent = number(review[code + '_pixels'], 0);
+  }
+  const n = review.uncertain_selected_pixels;
+  $('review-note').textContent = 'از موارد نیازمند بازبینی، ' + number(n, 0) + ' پیکسل شرط عددی را دارند و ' +
+    number(review.uncertain_pixels - n, 0) + ' پیکسل خارج از انتخاب‌اند. حداقل حاشیهٔ بازبینی ' +
+    number(review.review_margin_m, 3) + ' متر است. این دسته‌بندی وضعیت مدل را نشان می‌دهد و سنجش مستقل دقت نیست.';
+  $('review-unsupported').textContent = 'پیکسل‌های منتخب با پشتیبانی ناکافی · ' + number(review.unsupported_selected_pixels, 0) +
+    '  |  فاقد داده یا خارج محدوده · ' + number(review.nodata_or_outside_pixels, 0);
+  const labels = ['منبع نامعلوم', 'زمین احتمالی', 'صفحهٔ محلی', 'پشتیبانی محدود', 'تفسیر نامشخص', 'کمک DEM', 'اختلاف با DEM', 'DEM مستقیم'];
+  setDetails('source-counts', (review.provenance_pixels || []).flatMap((value, i) =>
+    value ? [[labels[i], number(value, 0) + ' پیکسل']] : []));
+  $('anchor-status').hidden = !anchor;
+  if (anchor) {
+    $('anchor-status').classList.toggle('rejected', anchor.status !== 'active');
+    $('anchor-status').textContent = anchor.status === 'active'
+      ? 'DEM به‌عنوان مرجع تقریبی بررسی شد. استفاده در ' + number(anchor.used_cells, 0) +
+        ' سلول مدل زمین و حفظ تخمین DSM در ' + number(anchor.conflict_cells, 0) + ' سلول دارای اختلاف. جزئیات در رستر منبع تخمین است.'
+      : 'DEM در تخمین به کار نرفت. ' + (anchor.reason || 'هشدارهای گزارش را بررسی کنید.');
+  }
+}
+
+function showValidation(v, demo) {
+  $('download-validation').hidden = !v;
+  $('validation-results').hidden = !v;
+  if (!v) {
+    $('validation-status').textContent = demo
+      ? 'این نمونه ساختگی است. نتیجهٔ آن معیاری برای دقت روی منطقهٔ شما نیست.'
+      : 'مرجع مستقل وارد نشده است. برای اندازه‌گیری بازیابی و خطای ارتفاع، فایل CSV عوارض مرجع را به تحلیل اضافه کنید.';
+    return;
+  }
+  const rate = (x, ci) => x == null ? '—' : number(100 * x, 2) + '٪' +
+    (ci ? ' (' + ci.map(value => number(100 * value, 2)).join(' تا ') + '٪)' : '');
+  $('validation-status').textContent = number(v.reference_count, 0) + ' عارضهٔ مرجع · ' +
+    number(v.positive_count, 0) + ' عارضهٔ مشمول شرط · ' +
+    (v.complete ? 'کامل بودن فهرست را کاربر تأیید کرده است.' : 'فهرست کامل تأیید نشده است. دقت تشخیص و مثبت کاذب گزارش نمی‌شود.');
+  $('object-metrics').replaceChildren(...[['شرط عددی', v], ['منتخب با پشتیبانی مدل', v.confirmed]].map(([label, scores]) => {
+    const tr = document.createElement('tr');
+    for (const value of [
+      label, number(scores.prediction_count, 0), number(scores.matched_count, 0), number(scores.missed_count, 0),
+      number(scores.false_positives, 0), rate(scores.recall, scores.recall_ci95), rate(scores.precision, scores.precision_ci95)
+    ]) {
+      const td = document.createElement('td');
+      td.textContent = value;
+      tr.append(td);
+    }
+    return tr;
+  }));
+  $('validation-note').textContent = 'بازیابی سهم عوارض مرجع مشمول شرط است که پیدا شده‌اند. دقت تشخیص سهم منتخب‌های منطبق با مرجع است. بازه‌های داخل پرانتز برآورد ۹۵٪ ویلسون با فرض استقلال عوارض‌اند. نزدیکی مکانی می‌تواند این بازه‌ها را بیش از حد باریک کند. خط تیره یعنی قابل محاسبه نیست.';
+  setDetails('height-metrics', [
+    ['دارای پوشش کافی', number(v.height_count, 0)],
+    ['پوشش ناکافی', number(v.unsupported_count, 0)],
+    ['نیازمند بازبینی', number(v.uncertain_count, 0)],
+    ['سوگیری (برآورد منهای مرجع)', number(v.bias_m, 3)],
+    ['میانگین قدرمطلق خطا (MAE)', number(v.mae_m, 3)],
+    ['ریشهٔ میانگین مربعات خطا (RMSE)', number(v.rmse_m, 3)],
+    ['سهم خطای حداکثر یک متر', rate(v.within_1m_fraction, v.within_1m_ci95)],
+  ]);
+  $('height-note').textContent = 'صدک ۹۵ ارتفاع در محدودهٔ هر عارضه با مقدار مستقل مقایسه شده است. حداقل ' +
+    number(100 * v.min_supported_coverage, 1) + '٪ پوشش معتبر لازم است. عوارض جامانده با پوشش کافی هم وارد سنجش خطا می‌شوند. این اعداد فقط به همین فهرست مربوط‌اند.';
+}
 
 async function showResult(job) {
   const result = job.result;
   lastResult = job;
+  showDecisions(result);
+  showValidation(result.validation, job.demo);
   $('download-shapefile').href = '/api/jobs/' + job.id + '/files/features.zip';
   $('download-shapefile').hidden = !result.vector;
   $('attribute-preview').hidden = !result.vector;
   $('attribute-count').textContent = result.vector ? number(result.vector.feature_count, 0) + ' عارضه · نمایش حداکثر ۲۰ ردیف' : '';
   $('attribute-rows').replaceChildren(...(result.vector?.sample || []).map(row => {
     const tr = document.createElement('tr');
-    for (const name of ['OBJ_ID', 'PIXELS', 'H_MIN_M', 'H_MAX_M', 'H_MEAN_M', 'AREA_M2', 'GND_SRC', 'WEAK_PX']) {
+    for (const name of ['OBJ_ID', 'PIXELS', 'CONF_PX', 'REVIEW_PX', 'UNSUP_PX', 'H_MIN_M', 'H_MAX_M', 'H_MEAN_M', 'AREA_M2', 'GND_SRC', 'WEAK_PX']) {
       const td = document.createElement('td');
       td.textContent = name === 'GND_SRC' ? (row[name] || '—') : number(row[name], 3);
       tr.append(td);
     }
     return tr;
   }));
-  $('retention-note').textContent = job.permanent_output ? 'نتایج در ' + job.output_directory + ' ذخیره شدند و خودکار پاک نمی‌شوند.' : 'نتایج موقت تا ۲۴ ساعت نگهداری می‌شوند؛ خروجی‌های موردنیاز را دریافت کنید.';
+  $('retention-note').textContent = job.permanent_output ? 'نتایج در ' + job.output_directory + ' ذخیره شدند و خودکار پاک نمی‌شوند.' : 'نتایج موقت تا ۲۴ ساعت نگهداری می‌شوند. خروجی‌های موردنیاز را دریافت کنید.';
   const url = `/api/jobs/${job.id}/files`;
   $('stat-pixels').textContent = number(result.selected_pixels, 0);
   $('stat-percent').textContent = `${number(result.selected_percent)}٪ از پیکسل‌های معتبر`;
@@ -344,13 +539,21 @@ async function showResult(job) {
   $('stat-max').textContent = number(result.max_height_m, 2);
   $('stat-mean').textContent = number(result.mean_height_m, 2);
   $('stat-duration').textContent = `پردازش در ${number(result.elapsed_seconds, 2)} ثانیه`;
-  $('result-summary').textContent = `${result.comparison === '>=' ? 'بزرگ‌تر یا مساوی' : 'بزرگ‌تر از'} ${number(result.threshold_m)} متر از زمین${result.selected_pixels === 0 ? ' · هیچ پیکسلی انتخاب نشد' : ''}`;
-  for (const [id, name] of Object.entries({ all: 'results.zip', extracted: 'extracted.tif', height: 'height.tif', mask: 'mask.tif', ground: 'ground.tif', quality: 'ground_quality.tif', report: 'report.json' })) {
+  $('result-summary').textContent = `${result.comparison === '>=' ? 'بزرگ‌تر یا مساوی' : 'بزرگ‌تر از'} ${number(result.threshold_m, 6)} متر از زمین${result.selected_pixels === 0 ? ' · هیچ پیکسلی انتخاب نشد' : ''}`;
+  for (const [id, name] of Object.entries({
+    all: 'results.zip', extracted: 'extracted.tif', height: 'height.tif', mask: 'mask.tif', ground: 'ground.tif',
+    quality: 'ground_quality.tif', report: 'report.json', decision: 'decision.tif', provenance: 'provenance.tif',
+    uncertainty: 'uncertainty.tif', validation: 'validation.csv',
+  })) {
     $(`download-${id}`).href = `${url}/${name}`;
     $(`download-${id}`).download = name;
   }
+  const anchor = result.ground_estimation?.anchor;
   const entries = [
-    ['مبنای زمین', result.ground_estimation ? 'تخمین از DSM · نیازمند بازبینی' : 'DEM'],
+    ['مبنای زمین', anchor?.status === 'active' ? 'تخمین از DSM با کمک DEM' : result.ground_estimation ? 'تخمین از DSM' : 'DEM'],
+    ['فایل سطح', result.inputs.dsm.filename],
+    ['واحد ارتفاع DSM', result.inputs.dsm.vertical_unit],
+    ['بازنمونه‌برداری زمین', methodNames[result.resampling] || result.resampling],
     ['تفکیک‌پذیری DSM', resolutionLabel(result.inputs.dsm)],
     ['گام مدل زمین', resolutionLabel(result.inputs.ground || result.inputs.dem)],
     ['CRS خروجی', result.grid.crs],
@@ -360,12 +563,22 @@ async function showResult(job) {
   ];
   if (result.ground_estimation) entries.push(['عرض عارضه در مدل', number(result.ground_estimation.max_object_width_m) + ' متر'], ['پیکسل منتخب با پشتیبانی محدود زمین', number(result.weak_selected_pixels, 0)]);
   for (const id of ['ground', 'quality']) $('download-' + id).hidden = !result.ground_estimation;
+  if (anchor) {
+    entries.push(
+      ['فایل DEM', anchor.source?.filename || '—'],
+      ['CRS فایل DEM', anchor.source?.crs || '—'],
+      ['واحد ارتفاع DEM', anchor.source?.vertical_unit || '—'],
+      ['مبنای ارتفاعی ثبت‌شدهٔ DEM', anchor.datum_dem || 'ثبت نشده'],
+      ['مبنای ارتفاعی ثبت‌شدهٔ DSM', anchor.datum_dsm || 'ثبت نشده'],
+      ['اندازهٔ پیکسل DEM', anchor.resolution_m ? anchor.resolution_m.map(x => number(x, 4)).join(' × ') + ' متر' : '—'],
+      ['پوشش DEM در شبکهٔ تخمین', anchor.coverage_percent == null ? '—' : number(anchor.coverage_percent, 2) + '٪'],
+      ['نمونه‌های مقایسه', number(anchor.samples, 0)],
+      ['اختلاف DEM منهای زمین احتمالی (متر)', number(anchor.bias_m, 3)],
+      ['پراکندگی اختلاف (متر)', number(anchor.scatter_m, 3)]
+    );
+  }
   if (result.aoi) entries.push(['CRS شیپ‌فایل', result.aoi.source_crs]);
-  $('alignment-info').replaceChildren(...entries.flatMap(([label, value]) => {
-    const dt = document.createElement('dt'), dd = document.createElement('dd');
-    dt.textContent = label; dd.textContent = value;
-    return [dt, dd];
-  }));
+  setDetails('alignment-info', entries);
   $('warnings').replaceChildren(...result.warnings.map(warning => {
     const li = document.createElement('li'); li.textContent = warning; return li;
   }));
@@ -383,26 +596,54 @@ async function showResult(job) {
   $('aoi-legend').hidden = !result.aoi;
   $('grid-info').textContent = result.grid.crs;
   $('map-resolution').textContent = `${number(result.grid.width, 0)} × ${number(result.grid.height, 0)} پیکسل · پیش‌نمایش کاهش‌یافته`;
-  $('viewer-status').textContent = `ارتفاع از زمین ${result.comparison === '>=' ? '≥' : '>'} ${number(result.threshold_m)} متر`;
+  $('viewer-status').textContent = `ارتفاع از زمین ${result.comparison === '>=' ? '≥' : '>'} ${number(result.threshold_m, 6)} متر`;
   $('result-details').hidden = false;
   $('stale-notice').hidden = true;
   completed = true;
   // Downloads and numerical results remain usable if image loading fails.
   try {
-    await viewer.load(url, !!result.ground_estimation);
+    viewer.setComparison(false);
+    await viewer.load(url, !!result.ground_estimation, !!result.decision);
     activateResult('height');
     $('empty-state').hidden = true;
     $('map-controls').hidden = false;
-    $('mask-toggle').hidden = viewer.layer === 'mask';
-    document.querySelectorAll('[data-layer]').forEach(button => { button.disabled = button.dataset.layer === 'ground' && !result.ground_estimation; });
-  } catch (error) { showError(error.message); }
+    $('open-review').disabled = false;
+    document.querySelectorAll('[data-layer]').forEach(button => {
+      button.disabled = (button.dataset.layer === 'ground' && !result.ground_estimation) ||
+        (button.dataset.layer === 'decision' && !result.decision);
+    });
+  } catch (error) {
+    // Never leave an older map on screen beside a new numerical report.
+    viewer.canvas.hidden = true;
+    $('map-controls').hidden = true;
+    $('mask-toggle').hidden = true;
+    $('comparison-labels').hidden = true;
+    $('compare').disabled = true;
+    document.querySelectorAll('[data-layer]').forEach(button => { button.disabled = true; });
+    showError(error.message);
+  }
 }
 
 document.querySelectorAll('[data-layer]').forEach(button => button.addEventListener('click', () => {
   activateResult(button.dataset.layer);
 }));
 document.querySelectorAll('[data-input-layer]').forEach(button => button.addEventListener('click', () => activateInput(button.dataset.inputLayer)));
-$('show-mask').addEventListener('change', event => viewer.setOverlay(event.target.checked));
+for (const id of ['show-mask', 'show-review']) {
+  $(id).addEventListener('change', event => {
+    if (event.target.checked) $(id === 'show-mask' ? 'show-review' : 'show-mask').checked = false;
+    activateResult(viewer.layer);
+  });
+}
+$('compare').addEventListener('click', () => {
+  viewer.setComparison(!viewer.compare);
+  syncDisplay();
+});
+$('open-review').addEventListener('click', () => {
+  activateResult('decision');
+  viewer.setComparison(true);
+  syncDisplay();
+  $('viewer-card').scrollIntoView({ block: 'center' });
+});
 $('zoom-in').addEventListener('click', () => viewer.zoomBy(1.4));
 $('zoom-out').addEventListener('click', () => viewer.zoomBy(1 / 1.4));
 $('reset-view').addEventListener('click', () => viewer.reset());
@@ -439,6 +680,7 @@ if (savedJob && /^[a-f0-9]{32}$/.test(savedJob)) {
   updateProgress(0, 'بازیابی پردازش قبلی');
   poll(savedJob).then(async job => {
     syncThreshold(job.result.threshold_m);
+    $('review-margin').value = job.result.decision?.review_margin_m ?? 2;
     $('inclusive').checked = job.result.comparison === '>=';
     await showResult(job);
   }).catch(error => { sessionStorage.removeItem('msu-job'); showError(error.message); })

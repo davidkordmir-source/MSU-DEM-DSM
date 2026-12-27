@@ -14,7 +14,19 @@ def vector_files(directory):
 
 
 def result_files(directory, *, vector_only=False):
-    diagnostics = tuple(name for name in ("ground.tif", "ground_quality.tif") if (directory / name).is_file())
+    diagnostics = tuple(
+        name
+        for name in (
+            "ground.tif",
+            "ground_quality.tif",
+            "ground_error.tif",
+            "decision.tif",
+            "provenance.tif",
+            "uncertainty.tif",
+            "validation.csv",
+        )
+        if (directory / name).is_file()
+    )
     return (("report.json",) if vector_only else RESULT_FILES + diagnostics) + vector_files(directory)
 
 

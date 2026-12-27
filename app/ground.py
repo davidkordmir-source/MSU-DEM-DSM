@@ -27,7 +27,7 @@ from app.resources import resource_budget
 PROFILES = {"urban": (0.08, 3.0), "mixed": (0.2, 6.0), "steep": (0.4, 12.0)}
 TILE_SIZE = 512
 LIMITATION = (
-    "زمین از خود DSM تخمین زده شده و اندازه‌گیری مستقیم زمین نیست. زیر ساختمان‌های پهن، "
+    "زمین از روی داده‌های ورودی تخمین زده شده و اندازه‌گیری مستقیم زمین نیست. زیر ساختمان‌های پهن، "
     "پوشش متراکم، لبهٔ فایل و زمین ناهموار ممکن است ارتفاع کم یا زیاد برآورد شود. "
     "اگر زمین در DSM دیده نشود، ارتفاع واقعی از این فایل به‌تنهایی قابل تعیین نیست."
 )
@@ -82,44 +82,16 @@ def _radii(max_width, dx, dy):
     return [(max(1, math.ceil(m / dy)), max(1, math.ceil(m / dx))) for m in values]
 
 
-def estimate_tile(values, *, dx, dy, max_width, profile):
-    """Inputs/outputs are bounded halo tiles; all arithmetic is in metres."""
-    valid = np.isfinite(values)
-    if not valid.any():
-        return np.full(values.shape, np.nan, "float32"), np.zeros(values.shape, "uint8")
-    # Centre Z to make fitting independent of the sea-level offset.
-    reference = float(np.median(values[valid]))
-    z = values - reference
-    if not valid.all():
-        indices = ndimage.distance_transform_edt(~valid, return_distances=False, return_indices=True)
-        filled = z[tuple(indices)]
-    else:
-        filled = z
-    candidates = valid.copy()
-    slope, cap = PROFILES[profile]
-    for ry, rx in _radii(max_width, dx, dy):
-        size = (2 * ry + 1, 2 * rx + 1)
-        opened = ndimage.maximum_filter(
-            ndimage.minimum_filter(filled, size=size, mode="nearest"), size=size, mode="nearest"
-        )
-        tolerance = min(cap, 0.5 + slope * max(ry * dy, rx * dx))
-        candidates &= filled - opened <= tolerance
-    ry, rx = max(1, math.ceil(max_width / dy)), max(1, math.ceil(max_width / dx))
-    box = (2 * ry + 1, 2 * rx + 1)
-    weights = candidates.astype("float64")
+def _local_plane(weights, z, x, y, box):
+    """Moving least squares, leverage and vertical residual from bounded sums."""
 
     def mean(a):
         return ndimage.uniform_filter(a, size=box, mode="constant", cval=0)
 
     mass = mean(weights)
-    denominator = np.maximum(mass, 1e-30)
-    y, x = np.indices(values.shape, dtype="float64")
-    x *= dx
-    y *= dy
-    # Enough moments for a local least-squares plane. No global triangulation,
-    # point cloud, or array whose size grows with the complete input raster.
+    denominator = np.maximum(mass, 1e-12)
     mx, my = mean(weights * x) / denominator, mean(weights * y) / denominator
-    seed_z = np.where(candidates, z, 0)
+    seed_z = np.where(weights, z, 0)
     mz = mean(seed_z) / denominator
     xx = np.maximum(0, mean(weights * x * x) / denominator - mx * mx)
     yy = np.maximum(0, mean(weights * y * y) / denominator - my * my)
@@ -131,17 +103,111 @@ def estimate_tile(values, *, dx, dy, max_width, profile):
     safe_det = np.where(full_rank, determinant, 1)
     sx = np.where(full_rank, (xz * yy - yz * xy) / safe_det, 0)
     sy = np.where(full_rank, (yz * xx - xz * xy) / safe_det, 0)
-    # A line of support can still give a 1D estimate, but is labelled limited.
     sx = np.where(~full_rank & (xx > yy) & (xx > 1e-8), xz / np.maximum(xx, 1e-8), sx)
     sy = np.where(~full_rank & (yy >= xx) & (yy > 1e-8), yz / np.maximum(yy, 1e-8), sy)
-    fitted = mz + sx * (x - mx) + sy * (y - my)
-    supported = mass * box[0] * box[1] >= 8 - 1e-6
-    terrain = np.where(mass > 1e-10, fitted, opened)
-    terrain = np.where(candidates, z, np.minimum(terrain, z)) + reference
-    quality = np.where(candidates, 1, np.where(supported & full_rank, 2, 3)).astype("uint8")
+    u, v = x - mx, y - my
+    fitted = mz + sx * u + sy * v
+    leverage = (yy * u * u - 2 * xy * u * v + xx * v * v) / safe_det
+    variance = mean(seed_z * seed_z) / denominator - mz * mz - sx * xz - sy * yz
+    scatter = np.sqrt(np.maximum(variance, 0))
+    stable = (mass * box[0] * box[1] >= 8 - 1e-6) & full_rank & (leverage < 4)
+    return fitted, stable, scatter, mass
+
+
+def estimate_tile(values, *, dx, dy, max_width, profile, diagnostics=False, mixed=None):
+    """Bounded metric tiles. Keep ground seeds and native-height selection separate."""
+    valid = np.isfinite(values)
+    if not valid.any():
+        empty = np.full(values.shape, np.nan, "float32")
+        result = (empty, np.zeros(values.shape, "uint8"))
+        return result + (empty,) if diagnostics else result
+    reference = float(np.median(values[valid]))
+    z = values.astype("float64") - reference
+    if not valid.all():
+        indices = ndimage.distance_transform_edt(~valid, return_distances=False, return_indices=True)
+        filled = z[tuple(indices)]
+    else:
+        filled = z
+    # A single deep pit must not depress every local fit within the search radius.
+    low = ndimage.rank_filter(filled, rank=1, size=3, mode="nearest")
+    # Isolated openings through tree cover can be real ground, not pits.
+    # Require a low outlier relative to the wider lower envelope too.
+    surroundings = ndimage.rank_filter(filled, rank=2, size=7, mode="nearest")
+    pits = (low - filled > max(3, 1.5 * max(dx, dy))) & (surroundings - filled > max(5, 2 * max(dx, dy)))
+    filled = np.where(pits, low, filled)
+    candidates = valid & ~pits
+    slope, cap = PROFILES[profile]
+    ry, rx = max(1, math.ceil(max_width / dy)), max(1, math.ceil(max_width / dx))
+    radii = _radii(max_width, dx, dy)
+    # Test another scale for a roof clipped by the image edge or wider than
+    # the nominal diameter. Use a higher cut here to protect rolling ground.
+    for i, (hy, hx) in enumerate([*radii, (ry, rx)]):
+        size = (2 * hy + 1, 2 * hx + 1)
+        opened = ndimage.maximum_filter(
+            ndimage.minimum_filter(filled, size=size, mode="nearest"), size=size, mode="nearest"
+        )
+        radius = max(hy * dy, hx * dx)
+        tolerance = min(cap * 4, 0.5 + slope * radius)
+        if i == len(radii):
+            tolerance = max(14, cap * 2)
+        candidates &= filled - opened <= tolerance
+        if i == min(2, len(radii) - 1):
+            # Large openings also cut through natural ridges. A local lower
+            # envelope on the near scale can follow continuous slopes, but
+            # does not bridge a high roof edge.
+            local_seeds = candidates.copy()
+            envelope = opened
+    span = ndimage.maximum_filter(envelope, size=3) - ndimage.minimum_filter(envelope, size=3)
+    traversable = valid & (span <= max(2, min(dx, dy) * (2 + 2 * slope)))
+    reached = ndimage.binary_dilation(
+        candidates & traversable,
+        iterations=max(ry, rx),
+        mask=traversable,
+        structure=ndimage.generate_binary_structure(2, 1),
+    )
+    candidates |= reached & local_seeds
+    y, x = np.indices(values.shape, dtype="float64")
+    x *= dx
+    y *= dy
+    weights = candidates.astype("float64")
+    box = (2 * ry + 1, 2 * rx + 1)
+    # Cross-check candidate elevation against a smaller neighborhood. High
+    # isolated returns within a canopy can survive a morphological filter.
+    check_box = (2 * max(2, round(ry * 0.12)) + 1, 2 * max(2, round(rx * 0.12)) + 1)
+    for _ in range(2):
+        check, reliable, scatter, density = _local_plane(weights, z, x, y, check_box)
+        outlier = (
+            reliable & (density > 0.02) & (density < 0.45) & (z - check > np.maximum(0.6, 0.45 * scatter))
+        )
+        candidates &= ~outlier
+        weights = candidates.astype("float64")
+    del check, reliable, scatter, density, outlier
+    wide, stable, error, mass = _local_plane(weights, z, x, y, box)
+    terrain = np.where(mass > 1e-10, wide, opened)
+    # Start with wide context, then prefer the nearest well-conditioned fit.
+    # Do not allow a strip of samples on one side to replace a supported fit.
+    for fraction in (0.33, 0.15, 0.06):
+        local_box = (2 * max(2, round(ry * fraction)) + 1, 2 * max(2, round(rx * fraction)) + 1)
+        near, reliable, scatter, density = _local_plane(weights, z, x, y, local_box)
+        use = reliable & (density > 0.01) & (scatter <= error + 1)
+        error = np.where(use, np.maximum(scatter, np.minimum(np.abs(near - terrain), error)), error)
+        terrain = np.where(use, near, terrain)
+        stable |= use
+    quality = np.where(candidates, 1, np.where(stable, 2, 3)).astype("uint8")
+    # Even a perfect fit to a featureless crop cannot identify bare ground.
+    relief = ndimage.maximum_filter(filled, size=box) - ndimage.minimum_filter(filled, size=box)
+    if mixed is not None:
+        # A thin feature may disappear from a coarse Q1 grid even if there is
+        # clear subcell contrast at native resolution.
+        relief = np.maximum(relief, ndimage.maximum_filter(mixed, size=box))
+    quality[(relief < 0.5) | (mass < 1e-10)] = 4
     quality[~valid] = 0
+    terrain = np.where(candidates, z, terrain) + reference
     terrain[~valid] = np.nan
-    return terrain.astype("float32"), quality
+    error = np.where(candidates, 0, np.where(mass > 1e-10, error, 0))
+    error[~valid] = np.nan
+    result = (terrain.astype("float32"), quality)
+    return result + (error.astype("float32"),) if diagnostics else result
 
 
 def build_ground(
@@ -155,7 +221,7 @@ def build_ground(
     aoi_directory=None,
     progress=lambda *_: None,
 ):
-    from app.processing import UNIT_FACTORS, validate_raster
+    from app.processing import UNIT_FACTORS, check_z_unit, validate_raster
 
     validate_options(profile, max_width, grid_size)
     if dsm_unit not in UNIT_FACTORS:
@@ -174,6 +240,7 @@ def build_ground(
     ):
         src = stack.enter_context(rasterio.open(dsm_path, driver="GTiff"))
         validate_raster(src, "DSM")
+        check_z_unit(src, dsm_unit, "DSM")
         crs, affine, width, height = _grid(src, step)
         grid = stack.enter_context(
             WarpedVRT(
@@ -189,6 +256,24 @@ def build_ground(
                 NUM_THREADS=str(budget["cpu_threads"]),
             )
         )
+        # A mean alone mixes high roofs with exposed ground in the same
+        # model cell. Prefer Q1 on heterogeneous cells only; pure slopes
+        # retain the centre-of-cell average.
+        quartile = None
+        if crs != src.crs or affine != src.transform:
+            quartile = stack.enter_context(
+                WarpedVRT(
+                    src,
+                    crs=crs,
+                    transform=affine,
+                    width=width,
+                    height=height,
+                    resampling=Resampling.q1 if src.scales[0] > 0 else Resampling.q3,
+                    dtype="float64",
+                    nodata=float("nan"),
+                    warp_mem_limit=budget["warp_memory_mb"],
+                )
+            )
         region = Window(0, 0, width, height)
         if aoi_directory:
             aoi = load_aoi(aoi_directory, crs)
@@ -197,7 +282,7 @@ def build_ground(
             except rasterio.errors.WindowError as exc:
                 raise ProcessingError("محدودهٔ شیپ‌فایل با DSM هم‌پوشانی ندارد.") from exc
         cols, rows = int(region.width), int(region.height)
-        required = cols * rows * 5 + 32 * 1024**2
+        required = cols * rows * 9 + 32 * 1024**2
         if shutil.disk_usage(output).free < required:
             raise ProcessingError("فضای دیسک برای ذخیرهٔ زمین تخمینی کافی نیست؛ پوشه یا محدوده را تغییر دهید.")
         options = {
@@ -222,37 +307,49 @@ def build_ground(
         quality = stack.enter_context(
             rasterio.open(output / "ground_quality.tif", "w", **options, dtype="uint8", nodata=0)
         )
+        errors = stack.enter_context(
+            rasterio.open(
+                output / "ground_error.tif", "w", **options, dtype="float32", nodata=float("nan"), predictor=3
+            )
+        )
+        errors.set_band_description(1, "Terrain fit dispersion and model disagreement (m); uncalibrated")
+        errors.set_band_unit(1, "m")
         terrain.set_band_description(1, "Estimated local terrain from DSM, NOT measured bare earth")
         terrain.set_band_unit(1, "m")
-        quality.set_band_description(1, "0=invalid, 1=candidate ground, 2=local plane, 3=limited support")
+        quality.set_band_description(
+            1, "0=invalid, 1=candidate ground, 2=local plane, 3=limited, 4=ambiguous, 5=DEM, 6=conflict"
+        )
         terrain.update_tags(
-            method="multiscale_opening_local_planes_v1",
+            method="adaptive_opening_local_planes_v2",
             profile=profile,
             max_object_width_m=max_width,
             ground_is_estimated="YES",
         )
         factor = crs.linear_units_factor[1]
         dx, dy = (res * factor for res in grid.res)
-        rmax_y, rmax_x = _radii(max_width, dx, dy)[-1]
-        halo_y = 2 * rmax_y + math.ceil(max_width / dy) + 2
-        halo_x = 2 * rmax_x + math.ceil(max_width / dx) + 2
+        rmax_y, rmax_x = math.ceil(max_width / dy), math.ceil(max_width / dx)
+        # Include both morphology passes, bounded slope propagation, two
+        # candidate refinement windows, the widest plane and the pit filter.
+        halo_y = 3 * rmax_y + max(rmax_y, rmax_x) + math.ceil(0.24 * rmax_y) + 7
+        halo_x = 3 * rmax_x + max(rmax_y, rmax_x) + math.ceil(0.24 * rmax_x) + 7
         size = min(TILE_SIZE, 256 if budget["memory_mb"] < 2048 else TILE_SIZE)
-        bytes_per_tile = (size + 2 * halo_y) * (size + 2 * halo_x) * 200
+        bytes_per_tile = (size + 2 * halo_y) * (size + 2 * halo_x) * 320
         workers = max(1, min(budget["cpu_threads"], budget["memory_mb"] * 1024**2 // 4 // bytes_per_tile))
         executor = stack.enter_context(ThreadPoolExecutor(max_workers=workers, thread_name_prefix="ground"))
         pending = deque()
-        counts = np.zeros(4, dtype="int64")
+        counts = np.zeros(7, dtype="int64")
         total = math.ceil(cols / size) * math.ceil(rows / size)
         completed = 0
 
         def write_one():
             nonlocal completed
             future, window, crop = pending.popleft()
-            heights, codes = future.result()
+            heights, codes, dispersion = future.result()
+            errors.write(dispersion[crop], 1, window=window)
             heights, codes = heights[crop], codes[crop]
             terrain.write(heights, 1, window=window)
             quality.write(codes, 1, window=window)
-            counts[:] += np.bincount(codes.ravel(), minlength=4)
+            counts[:] += np.bincount(codes.ravel(), minlength=7)
             completed += 1
             progress(round(100 * completed / total), "تخمین سطح زمین از DSM و محیط اطراف عوارض")
 
@@ -267,6 +364,14 @@ def build_ground(
                 )
                 sample = grid.read(1, window=Window(left, top, right - left, bottom - top), masked=True)
                 values = (sample.filled(np.nan) * src.scales[0] + src.offsets[0]) * UNIT_FACTORS[dsm_unit]
+                mixed = None
+                if quartile is not None:
+                    first = quartile.read(
+                        1, window=Window(left, top, right - left, bottom - top), masked=True
+                    )
+                    q = (first.filled(np.nan) * src.scales[0] + src.offsets[0]) * UNIT_FACTORS[dsm_unit]
+                    mixed = np.isfinite(q) & np.isfinite(values) & (values - q > max(0.7, 0.2 * max(dx, dy)))
+                    values = np.where(mixed, q, values)
                 crop = (
                     slice(y - top, y - top + int(window.height)),
                     slice(x - left, x - left + int(window.width)),
@@ -274,7 +379,14 @@ def build_ground(
                 pending.append(
                     (
                         executor.submit(
-                            estimate_tile, values, dx=dx, dy=dy, max_width=max_width, profile=profile
+                            estimate_tile,
+                            values,
+                            dx=dx,
+                            dy=dy,
+                            max_width=max_width,
+                            profile=profile,
+                            diagnostics=True,
+                            mixed=mixed,
                         ),
                         window,
                         crop,
@@ -286,7 +398,7 @@ def build_ground(
         while pending:
             write_one()
     return {
-        "method": "multiscale_opening_local_planes_v1",
+        "method": "adaptive_opening_local_planes_v2",
         "estimated": True,
         "profile": profile,
         "max_object_width_m": max_width,
@@ -299,6 +411,9 @@ def build_ground(
             "1": "candidate ground",
             "2": "local plane",
             "3": "limited support",
+            "4": "ambiguous relief or absent ground support",
+            "5": "bias-adjusted coarse DEM, review",
+            "6": "DEM disagreement, DSM retained",
         },
         "quality_pixels": counts.tolist(),
         "limitation": LIMITATION,

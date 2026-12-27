@@ -26,6 +26,9 @@ FIELDS = [
     ("RULE", "C", 2, 0),
     ("GND_SRC", "C", 12, 0),
     ("WEAK_PX", "N", 20, 0),
+    ("CONF_PX", "N", 20, 0),
+    ("REVIEW_PX", "N", 20, 0),
+    ("UNSUP_PX", "N", 20, 0),
 ]
 
 
@@ -43,7 +46,7 @@ class VectorBuilder:
             PRAGMA cache_size=-32768;
             CREATE TABLE fragments(
                 id INTEGER PRIMARY KEY, parent INTEGER, root INTEGER,
-                pixels INTEGER, lo REAL, hi REAL, total REAL, weak INTEGER, geom BLOB);
+                pixels INTEGER, lo REAL, hi REAL, total REAL, weak INTEGER, review INTEGER, unsupported INTEGER, geom BLOB);
             CREATE TABLE edges(axis INTEGER, line INTEGER, side INTEGER,
                 start INTEGER, end INTEGER, fragment INTEGER);
             CREATE INDEX edge_line ON edges(axis,line,side,start);
@@ -90,7 +93,7 @@ class VectorBuilder:
                 self._join(identity, other)
             self.db.execute("INSERT INTO edges VALUES(?,?,?,?,?,?)", (axis, line, side, lo, hi, identity))
 
-    def add(self, window, selected, heights, weak=None):
+    def add(self, window, selected, heights, weak=None, decision=None):
         for row in range(0, selected.shape[0], TILE_SIZE):
             for col in range(0, selected.shape[1], TILE_SIZE):
                 mask = selected[row : row + TILE_SIZE, col : col + TILE_SIZE]
@@ -115,6 +118,13 @@ class VectorBuilder:
                     if weak is not None
                     else np.zeros(len(geometries) + 1)
                 )
+                states = (
+                    decision[row : row + TILE_SIZE, col : col + TILE_SIZE][mask]
+                    if decision is not None
+                    else np.ones(indices.shape, dtype="uint8")
+                )
+                review = np.bincount(indices[states == 2], minlength=len(count))
+                unsupported = np.bincount(indices[states == 3], minlength=len(count))
                 low, high = np.full(len(count), np.inf), np.full(len(count), -np.inf)
                 np.minimum.at(low, indices, samples)
                 np.maximum.at(high, indices, samples)
@@ -128,7 +138,7 @@ class VectorBuilder:
                     self.next_id += 1
                     ids.append(identity)
                     self.db.execute(
-                        "INSERT INTO fragments VALUES(?,?,NULL,?,?,?,?,?,?)",
+                        "INSERT INTO fragments VALUES(?,?,NULL,?,?,?,?,?,?,?,?)",
                         (
                             identity,
                             identity,
@@ -137,6 +147,8 @@ class VectorBuilder:
                             float(high[label]),
                             float(totals[label]),
                             int(weak_counts[label]),
+                            int(review[label]),
+                            int(unsupported[label]),
                             to_wkb(translate(polygon, xoff=x, yoff=y)),
                         ),
                     )
@@ -180,9 +192,9 @@ class VectorBuilder:
         try:
             writer = open_part()  # Also deliver a valid empty layer when nothing qualifies.
             grouped = self.db.execute(
-                "SELECT root,SUM(pixels),MIN(lo),MAX(hi),SUM(total),SUM(weak) FROM fragments GROUP BY root ORDER BY root"
+                "SELECT root,SUM(pixels),MIN(lo),MAX(hi),SUM(total),SUM(weak),SUM(review),SUM(unsupported) FROM fragments GROUP BY root ORDER BY root"
             )
-            for root, pixels, low, high, total_height, weak_pixels in grouped:
+            for root, pixels, low, high, total_height, weak_pixels, review, unsupported in grouped:
                 merged = None
                 cursor = self.db.execute("SELECT geom FROM fragments WHERE root=? ORDER BY id", (root,))
                 while batch := cursor.fetchmany(128):
@@ -220,6 +232,9 @@ class VectorBuilder:
                     self.rule,
                     self.ground_source,
                     weak_pixels,
+                    pixels - review - unsupported,
+                    review,
+                    unsupported,
                 )
                 if len(sample) < 20:
                     sample.append(
@@ -237,6 +252,9 @@ class VectorBuilder:
                                     self.rule,
                                     self.ground_source,
                                     weak_pixels,
+                                    pixels - review - unsupported,
+                                    review,
+                                    unsupported,
                                 ),
                                 strict=True,
                             )
@@ -267,8 +285,11 @@ class VectorBuilder:
                         "Grid area (m2), null for geographic CRS",
                         "Height threshold (m)",
                         "Comparison operator",
-                        "Ground source: DSM_EST=estimated from DSM, DEM=external terrain",
+                        "Ground source: DSM_EST=DSM, DSM_DEM=assisted mode, DEM=direct terrain",
                         "Selected pixels with limited ground-model support; zero does not certify accuracy",
+                        "Selected pixels with model support",
+                        "Selected pixels requiring review",
+                        "Selected pixels without support",
                     ],
                     strict=True,
                 )

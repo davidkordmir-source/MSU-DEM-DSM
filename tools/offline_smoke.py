@@ -77,6 +77,43 @@ with tempfile.TemporaryDirectory() as temp:
     assert report["resampling"] == "bilinear"
     with rasterio.open(path / "resolution-output/height.tif") as output:
         np.testing.assert_allclose(output.read(1), 50)
+    # The desktop assisted path uses an older, coarser DEM only as an anchor.
+    native = path / "native.tif"
+    old = path / "old.tif"
+    for target, size, res, z in ((native, 360, 0.5, -100), (old, 6, 30, -96)):
+        samples = np.full((size, size), z, dtype="float32")
+        if target == native:
+            samples[120:200, 120:200] = -55
+            samples[240:280, 240:280] = -70
+        with rasterio.open(
+            target,
+            "w",
+            driver="GTiff",
+            count=1,
+            width=size,
+            height=size,
+            dtype="float32",
+            crs="EPSG:32639",
+            transform=from_origin(500000, 4100000, res, res),
+        ) as dst:
+            dst.write(samples, 1)
+    ref = path / "ref.csv"
+    ref.write_text(
+        'id,wkt,height_m,crs\nA,"POLYGON ((500060 4099940,500100 4099940,500100 4099900,500060 4099900,500060 4099940))",45,EPSG:32639\n',
+        encoding="utf-8",
+    )
+    qa = process_dsm(
+        native,
+        path / "review",
+        dem_path=old,
+        datum_confirmed=True,
+        reference_path=ref,
+        reference_complete=True,
+    )
+    assert qa["ground_estimation"]["anchor"]["bias_m"] == 4
+    assert qa["selected_pixels"] == 6400 and qa["decision"]["uncertain_pixels"] >= 1600
+    assert qa["validation"]["recall"] == qa["validation"]["precision"] == 1
+    assert qa["validation"]["mae_m"] < 0.001
     # Exercise bundled PyShp, GEOS and raster masking together.
     aoi = path / "aoi"
     aoi.mkdir()
@@ -124,6 +161,7 @@ with tempfile.TemporaryDirectory() as temp:
                 "checks": [
                     "DSM-only estimated ground with SciPy",
                     "negative elevations",
+                    "0.5m DSM and biased 30m DEM, uncertainty and CSV reference validation",
                     "10m vs 0.5m",
                     "shapefile AOI",
                     "attributed shapefile output",
