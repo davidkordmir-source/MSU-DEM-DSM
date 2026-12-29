@@ -1,0 +1,13 @@
+{
+  "project": "MSU Terrain",
+  "current_version": "0.6.1",
+  "current_branch": "release/v0.6.1-desktop",
+  "current_commit": "b51e19f00df3074c6acbd75eabdd648094f131b1",
+  "release_documentation": "https://github.com/davidkordmir-source/MSU-DEM-DSM/releases/tag/v0.6.1-desktop",
+  "github_release_tag": "v0.6.1-desktop",
+  "git_tag": "v0.6.1-desktop",
+  "release_status": "published",
+  "version_evidence": "تگ، شاخه و GitHub Release برابرند؛ README اصلی مربوط به نسخهٔ قدیمی 0.5.0 است.",
+  "metadata_updated_utc": "2026-12-29",
+  "maintenance": "Verify branch, tags and released versions before updating this file; update README together. Do not equate packaging branches with source development branches."
+}
